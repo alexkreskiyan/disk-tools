@@ -1,0 +1,138 @@
+# CI on the studio's runners (the repository moved from GitHub; the same gate as .github/workflows/ci.yml).
+#
+# Everything comes from the studio's own: docker.io and data.forgejo.org are not reachable from the cluster, so
+# the toolchain image is pulled through the studio registry's cache (REGISTRY_* are the organisation's secrets), the
+# code is fetched with git and the job's token, and no `uses:` is needed. The justfile stays the single entry point.
+#
+# Windows is not here: the studio has no Windows runner. `just verify` still lints the Windows-only code
+# (`lint-windows`, clippy for x86_64-pc-windows-msvc); tests on Windows run on GitHub, on the mirror's pushes.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# A newer push to the same ref supersedes the running check.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: never
+  # The cluster runner's 16 CPU are shared by every job of the studio; nproc says 32.
+  CARGO_BUILD_JOBS: "8"
+  JUST_VERSION: 1.46.0
+
+jobs:
+  verify:
+    name: verify (ubuntu)
+    runs-on: ubuntu-latest
+    container:
+      image: registry.kreskiyan.com/docker.io/library/rust:1-bookworm
+      credentials:
+        username: ${{ secrets.REGISTRY_USER }}
+        password: ${{ secrets.REGISTRY_PASSWORD }}
+    env:
+      # The tests measure allocated blocks of the files they write: the container's overlay on the cluster's storage
+      # answers 512 B for a 4 MiB file of zeros. tmpfs allocates what is written.
+      TMPDIR: /dev/shm
+    steps:
+      - name: code
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q .
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c http.extraHeader="Authorization: Basic $auth" fetch -q --depth 1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+      - name: tools
+        run: |
+          set -euo pipefail
+          rustup component add rustfmt clippy
+          curl -fsSL "https://github.com/casey/just/releases/download/$JUST_VERSION/just-$JUST_VERSION-x86_64-unknown-linux-musl.tar.gz" \
+            | tar -xz -C /usr/local/bin just
+          just --version; cargo --version
+      # fmt-check + lint + lint-windows + doc + check-minimal + test.
+      - name: just verify
+        run: just verify
+      - name: just build
+        run: just build
+      # Moves real files into the runner's trash: safe in a throwaway container.
+      - name: just smoke-trash
+        run: just smoke-trash
+
+  # `verify` runs on the latest stable, which accepts APIs stabilized after the MSRV: one job pinned to the
+  # manifest's `rust-version` keeps it honest.
+  msrv:
+    name: msrv (1.88)
+    runs-on: ubuntu-latest
+    container:
+      image: registry.kreskiyan.com/docker.io/library/rust:1.88-bookworm
+      credentials:
+        username: ${{ secrets.REGISTRY_USER }}
+        password: ${{ secrets.REGISTRY_PASSWORD }}
+    steps:
+      - name: code
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q .
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c http.extraHeader="Authorization: Basic $auth" fetch -q --depth 1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+      - name: tools
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://github.com/casey/just/releases/download/$JUST_VERSION/just-$JUST_VERSION-x86_64-unknown-linux-musl.tar.gz" \
+            | tar -xz -C /usr/local/bin just
+      - name: just check
+        run: just check
+
+  # The studio's macOS host (`pro`, one job at a time, runs as the user `ci` straight on macOS): the real macOS
+  # file system and trash backend. Rust is installed with rustup into the user's home, once; `just` is Homebrew's.
+  verify-macos:
+    name: verify (macos)
+    runs-on: macos-host
+    steps:
+      - name: code
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q .
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c http.extraHeader="Authorization: Basic $auth" fetch -q --depth 1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+      - name: tools
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
+          if ! command -v rustup >/dev/null; then
+            curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          fi
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup component add rustfmt clippy
+          command -v just
+          just --version; cargo --version
+      # The `trash` crate moves files to the Trash through Finder (AppleScript). On the studio's host the runner is the
+      # background user `ci`: Finder never answers it (no Automation consent), so every test that really trashes a file
+      # waits forever. `just verify` minus `test`, then the tests without those; `just smoke-trash` is left out for the
+      # same reason. Lifting this needs the product to trash through NSFileManager (trash's `DeleteMethod`) on macOS.
+      - name: just verify (the gate without the Finder-bound tests)
+        run: |
+          export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
+          just fmt-check lint lint-windows doc check-minimal
+          cargo test --workspace --no-fail-fast -- \
+            --skip removing_re_reads_the_listing_and_keeps_the_filter \
+            --skip removing_re_walks_only_what_changed \
+            --skip a_trashing_plan_takes_a_letter_either_way \
+            --skip clean_json_reports_what_it_did
+      - name: just build
+        run: |
+          export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
+          just build
