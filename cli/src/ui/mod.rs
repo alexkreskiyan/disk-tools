@@ -495,7 +495,7 @@ fn reread(app: &mut App, reload: &Reload) {
     match crate::config::load(reload.path.as_deref(), &reload.user_dirs, None)
         .map_err(|err| err.to_string())
         .and_then(|config| {
-            Rules::new(config.rules, &reload.user_dirs).map_err(|err| err.to_string())
+            crate::args::browsing(config.rules, &reload.user_dirs).map_err(|err| err.to_string())
         }) {
         Ok(rules) => {
             app.reload_rules(rules);

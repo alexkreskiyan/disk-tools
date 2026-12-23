@@ -295,6 +295,7 @@ mod tests {
 
     fn candidate(rule: &str, purge: bool, allocated: u64) -> Candidate {
         Candidate {
+            swept: None,
             path: PathBuf::from(format!("/p/{rule}")),
             rule: rule.into(),
             tier: if purge { Tier::Purge } else { Tier::Confirm },
@@ -347,6 +348,7 @@ mod tests {
     #[test]
     fn the_shares_are_grouped_by_rule_largest_first() {
         let plan = CleanPlan {
+            unwatched: Vec::new(),
             candidates: vec![
                 candidate("small", false, 1024),
                 candidate("big", true, 8192),

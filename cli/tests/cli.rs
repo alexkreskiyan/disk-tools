@@ -2467,3 +2467,121 @@ fn a_removal_reports_the_free_space_before_and_after() {
     let preview = run(&["preview", tree, "--config", &config]);
     assert!(!String::from_utf8_lossy(&preview.stdout).contains("Free space"));
 }
+
+// ---- sweep ---------------------------------------------------------------------
+
+/// A Cargo build directory of two compilations, as Cargo lays one out and a
+/// sweep a month ago left it: watched, and only `live` read by a build since.
+/// Two rules want the directory.
+#[cfg(unix)]
+fn swept_project() -> (tempfile::TempDir, String) {
+    use std::fs::FileTimes;
+    use std::time::{Duration, SystemTime};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let month_ago = SystemTime::now() - Duration::from_secs(30 * 86400);
+    let write = |path: &str, read_since: bool| {
+        let path = dir.path().join("tree/target/debug").join(path);
+        let folder = path.parent().expect("a parent");
+        std::fs::create_dir_all(folder).expect("mkdir");
+        std::fs::write(&path, [7u8; 5000]).expect("write");
+        let read = if read_since {
+            SystemTime::now()
+        } else {
+            month_ago - Duration::from_secs(1)
+        };
+        let times = FileTimes::new().set_modified(month_ago).set_accessed(read);
+        for (path, times) in [(path.as_path(), times), (folder, times)] {
+            let opened = std::fs::File::open(path).expect("open");
+            opened.set_times(times).expect("date");
+        }
+    };
+    write(".cargo-lock", false);
+    write(".fingerprint/live-aaaaaaaaaaaaaaaa/lib-live", true);
+    write(".fingerprint/dead-bbbbbbbbbbbbbbbb/lib-dead", false);
+    write("deps/liblive-aaaaaaaaaaaaaaaa.rlib", false);
+    write("deps/libdead-bbbbbbbbbbbbbbbb.rlib", false);
+    std::fs::write(dir.path().join("tree/Cargo.toml"), "").expect("write");
+    let config = dir.path().join("config.yml");
+    std::fs::write(
+        &config,
+        r#"
+clean-rules:
+  - name: thin
+    tier: purge
+    on-request: true
+    tags: [nightly]
+    parts:
+      - root: "*"
+        includes: ["**/target/"]
+        requires: ["Cargo.toml"]
+        sweep: { kind: cargo, unused-for: 3d }
+  - name: whole
+    tier: purge
+    parts:
+      - root: "*"
+        includes: ["**/target/"]
+        requires: ["Cargo.toml"]
+        requires-clean-repo: false
+"#,
+    )
+    .expect("write");
+    let config = config.to_str().expect("utf8").to_owned();
+    (dir, config)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_sweep_takes_what_no_build_uses_and_leaves_the_rest() {
+    let (dir, config) = swept_project();
+    let tree = dir.path().join("tree");
+    let clean = |flags: &[&str]| {
+        let mut args = vec!["clean", tree.to_str().expect("utf8"), "--config", &config];
+        args.extend(flags);
+        let output = run(&args);
+        let said = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(output.status.success(), "{flags:?}: {output:?}");
+        said
+    };
+    // Unasked, it leaves the directory to the rule below it.
+    assert_eq!(planned(dir.path(), &config, &[]), ["target whole"]);
+    assert_eq!(
+        planned(dir.path(), &config, &["--tag", "nightly"]),
+        ["target thin"]
+    );
+
+    let said = clean(&["--tag", "nightly"]);
+    assert!(said.contains("swept from 1 directory"), "{said}");
+
+    let left = |path: &str| tree.join("target/debug").join(path).exists();
+    assert!(left("deps/liblive-aaaaaaaaaaaaaaaa.rlib"));
+    assert!(left(".fingerprint/live-aaaaaaaaaaaaaaaa/lib-live"));
+    assert!(!left("deps/libdead-bbbbbbbbbbbbbbbb.rlib"));
+    assert!(!left(".fingerprint/dead-bbbbbbbbbbbbbbbb"));
+
+    assert!(clean(&["--tag", "nightly"]).contains("Nothing to clean"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_directory_being_built_in_is_not_swept() {
+    let (dir, config) = swept_project();
+    let lock = dir.path().join("tree/target/debug/.cargo-lock");
+    let lock = std::fs::File::open(lock).expect("open");
+    assert!(fs4::fs_std::FileExt::try_lock_exclusive(&lock).expect("lock"));
+
+    let tree = dir.path().join("tree");
+    let output = run(&[
+        "clean",
+        tree.to_str().expect("utf8"),
+        "--config",
+        &config,
+        "--rule",
+        "thin",
+    ]);
+
+    assert!(output.status.success(), "a skip and no failure: {output:?}");
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(said.contains("Cargo is building"), "{said}");
+    let dead = "target/debug/deps/libdead-bbbbbbbbbbbbbbbb.rlib";
+    assert!(tree.join(dead).exists());
+}

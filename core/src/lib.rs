@@ -39,6 +39,7 @@ mod options;
 mod paths;
 mod rules;
 mod size;
+mod sweep;
 #[cfg(feature = "trash")]
 mod trash;
 mod tree;
@@ -63,8 +64,9 @@ pub use rules::{
     age_rule, builtin_rules, user_path,
 };
 pub use size::allocated_size;
+pub use sweep::{Sweep, Swept, SweptEntry};
 #[cfg(feature = "trash")]
-pub use trash::{CleanOutcome, Reclaimed, TrashFailure, apply, move_to_trash};
+pub use trash::{CleanOutcome, Reclaimed, TrashFailure, apply, move_to_trash, watch};
 pub use tree::{ScanNode, ScanTree, SkipReason, SkippedEntry};
 
 /// Scan `options.root` and return a size-annotated tree plus whatever was

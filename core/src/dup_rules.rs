@@ -39,6 +39,9 @@ pub struct DuplicateRule {
 
     pub enabled: bool,
 
+    /// As a clean rule's: not in force until asked for.
+    pub on_request: bool,
+
     /// Which copy stays. `None` defers to the caller's default.
     pub keep: Option<Keep>,
 
@@ -55,6 +58,7 @@ impl Default for DuplicateRule {
             name: String::new(),
             tier: Tier::Confirm,
             enabled: true,
+            on_request: false,
             keep: None,
             keep_in: Vec::new(),
             parts: Vec::new(),
@@ -106,6 +110,7 @@ impl DuplicateRules {
                 name: rule.name.clone(),
                 tier: rule.tier,
                 enabled: rule.enabled,
+                on_request: rule.on_request,
                 parts: rule.parts.clone(),
             })
             .collect();

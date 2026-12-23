@@ -2,4 +2,5 @@
 
 # DT-6-age-by-content
 
+- [Spec: DT-6](spec.md) — The specification of DT-6: Age a directory by what moves inside it
 - [Age a directory by what moves inside it](task.md) — 0.10.0: older-than may read the newest mtime within a depth, or a marker's, instead of the directory's own.

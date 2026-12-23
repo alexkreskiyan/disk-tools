@@ -17,6 +17,7 @@ use crate::detect::{DetectOptions, detect};
 use crate::git;
 use crate::paths::{is_within, normalize_lexically, under_root};
 use crate::rules::{Part, UserDirs};
+use crate::sweep::{self, Swept};
 use crate::tree::{ScanNode, ScanTree};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -100,6 +101,12 @@ pub struct Candidate {
     /// [`Self::shared`] asks.
     pub allocated: u64,
 
+    /// What goes from inside [`Self::path`], when the rule sweeps it. The path
+    /// itself then stays, and `allocated` is the sum of these.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub swept: Option<Swept>,
+
     /// The copy kept instead of this one, when this candidate is a duplicate.
     ///
     /// `None` for everything a rule claimed — the two sources of a candidate,
@@ -137,6 +144,9 @@ pub enum ExcludeReason {
     ///
     /// Settled by the rule's own `requires-clean-repo`; no flag overrides it.
     DirtyRepo,
+
+    /// A sweep found Cargo building in the directory.
+    InUse,
 }
 
 /// Something a rule matched and the plan then refused.
@@ -192,6 +202,11 @@ pub struct CleanPlan {
     /// A candidate below **both** counts here, since the rule is the narrower
     /// statement and the one the user would have to go and find.
     pub below_rule_minimum: usize,
+
+    /// Fingerprints for [`crate::watch`] to date, so that a later sweep knows
+    /// whether a build has read them. No part of what is removed, or reported.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub unwatched: Vec<PathBuf>,
 }
 
 impl CleanPlan {
@@ -220,6 +235,7 @@ impl CleanPlan {
             merged.filtered_out += plan.filtered_out;
             merged.too_small += plan.too_small;
             merged.below_rule_minimum += plan.below_rule_minimum;
+            merged.unwatched.extend(plan.unwatched);
         }
 
         merged
@@ -303,6 +319,7 @@ pub fn plan(tree: &ScanTree, options: &CleanOptions) -> CleanPlan {
     let mut filtered_out = 0;
     let mut too_small = 0;
     let mut below_rule_minimum = 0;
+    let mut unwatched = Vec::new();
     // One `git status` per repository, not per candidate: a tree of sibling
     // Rust projects would otherwise spawn a process for each, and a workspace
     // whose members share a repository would ask the same question repeatedly.
@@ -338,6 +355,31 @@ pub fn plan(tree: &ScanTree, options: &CleanOptions) -> CleanPlan {
             continue;
         }
 
+        let node = nodes.get(detection.path.as_path()).copied();
+        let mut allocated = detection.allocated;
+        let mut swept = None;
+        let mut going: Vec<&ScanNode> = node.into_iter().collect();
+        if let Some(sweep) = &part.sweep {
+            let found = node
+                .map(|node| sweep::find(node, sweep, options.detect.now, &sweep::accessed))
+                .unwrap_or_default();
+            unwatched.extend(found.unwatched);
+            // Nothing in it is unused, which is an answer and not a refusal.
+            let Some((found, inside)) = found.going else {
+                continue;
+            };
+            if sweep::hold(&found.locks).is_err() {
+                excluded.push(Excluded {
+                    path: detection.path,
+                    reason: ExcludeReason::InUse,
+                });
+                continue;
+            }
+            allocated = found.entries.iter().map(|entry| entry.allocated).sum();
+            swept = Some(found);
+            going = inside;
+        }
+
         // The user's own narrowings, all after the refusals above so that a
         // denied or guarded path is still reported as such.
         //
@@ -346,11 +388,11 @@ pub fn plan(tree: &ScanTree, options: &CleanOptions) -> CleanPlan {
         // and edit the rule. The rule is checked first, since it is the narrower
         // statement and the harder one to find.
         let rule_minimum = part.min_size;
-        if detection.allocated < rule_minimum {
+        if allocated < rule_minimum {
             below_rule_minimum += 1;
             continue;
         }
-        if detection.allocated < options.min_size {
+        if allocated < options.min_size {
             too_small += 1;
             continue;
         }
@@ -371,12 +413,16 @@ pub fn plan(tree: &ScanTree, options: &CleanOptions) -> CleanPlan {
             continue;
         }
 
-        let shared = nodes
-            .get(detection.path.as_path())
-            .is_some_and(|node| holds_shared_content(node, &detection.path, &groups));
+        // Asked of each thing that goes, against that thing alone. For a sweep that
+        // over-reports — two names of one inode may both be going — and the final
+        // program in `debug/` is usually another name of one in `deps/`.
+        let shared = going
+            .iter()
+            .any(|node| holds_shared_content(node, &node.path, &groups));
 
         candidates.push(Candidate {
             path: detection.path,
+            swept,
             rule: detection.rule,
             tier,
             // The rule's tier and the flag, resolved once and written down, so
@@ -384,7 +430,7 @@ pub fn plan(tree: &ScanTree, options: &CleanOptions) -> CleanPlan {
             // input to work it out.
             purge: tier == Tier::Purge || options.purge_all,
             duplicate_of: None,
-            allocated: detection.allocated,
+            allocated,
             shared,
         });
     }
@@ -405,6 +451,7 @@ pub fn plan(tree: &ScanTree, options: &CleanOptions) -> CleanPlan {
         filtered_out,
         too_small,
         below_rule_minimum,
+        unwatched,
     }
 }
 
@@ -482,6 +529,7 @@ pub fn plan_duplicates(
                 // above stays what it is, so the confirmation it demands cannot
                 // be cancelled by a flag about where files go.
                 purge: options.purge_all,
+                swept: None,
                 duplicate_of: Some(Kept {
                     path: group.keeper.clone(),
                     date: group.keeper_date,
@@ -509,6 +557,7 @@ pub fn plan_duplicates(
         filtered_out,
         too_small,
         below_rule_minimum: 0,
+        unwatched: Vec::new(),
     }
 }
 

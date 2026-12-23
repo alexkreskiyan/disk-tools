@@ -369,6 +369,7 @@ mod tests {
             rule: "everywhere".into(),
             tier: Tier::Confirm,
             purge: false,
+            swept: None,
             duplicate_of: Some(kept.clone()),
             allocated,
             shared: false,
@@ -377,6 +378,7 @@ mod tests {
 
     fn plan_of(candidates: Vec<Candidate>) -> CleanPlan {
         CleanPlan {
+            unwatched: Vec::new(),
             reclaimable: candidates.iter().map(|c| c.allocated).sum(),
             candidates,
             ..CleanPlan::default()

@@ -19,6 +19,7 @@
 
 use crate::clean::{Candidate, CleanPlan};
 use crate::paths::is_within;
+use crate::sweep::Swept;
 use std::path::{Path, PathBuf};
 
 /// Why one path could not be moved to the trash.
@@ -87,6 +88,10 @@ pub struct CleanOutcome {
     /// Deleted outright. Nothing to put back.
     pub purged: Reclaimed,
 
+    /// Still there, and smaller: what a sweep took from inside each. Not to be put
+    /// back either.
+    pub swept: Reclaimed,
+
     /// Paths still where they were, each with what the OS said.
     pub failed: Vec<TrashFailure>,
 }
@@ -97,20 +102,20 @@ impl CleanOutcome {
         self.failed.is_empty()
     }
 
-    /// Every path that went, whichever way it went.
+    /// Every path that went, whichever way it went. A swept one did not.
     pub fn removed(&self) -> impl Iterator<Item = &PathBuf> {
         self.trashed.paths.iter().chain(&self.purged.paths)
     }
 
     /// How many.
     pub fn count(&self) -> usize {
-        self.trashed.paths.len() + self.purged.paths.len()
+        self.trashed.paths.len() + self.purged.paths.len() + self.swept.paths.len()
     }
 
-    /// The two halves added up, for a caller that has decided the distinction
+    /// All of them added up, for a caller that has decided the distinction
     /// does not matter to what it is saying.
     pub fn reclaimed(&self) -> u64 {
-        self.trashed.bytes + self.purged.bytes
+        self.trashed.bytes + self.purged.bytes + self.swept.bytes
     }
 }
 
@@ -127,10 +132,12 @@ impl CleanOutcome {
 /// round-trip to Finder, ~230 ms whatever the size — so the two groups are
 /// partitioned once and each removed its own way.
 pub fn apply(plan: &CleanPlan, mut progress: impl FnMut(&Candidate)) -> CleanOutcome {
-    let (purging, trashing): (Vec<&Candidate>, Vec<&Candidate>) = plan
+    let (sweeping, whole): (Vec<&Candidate>, Vec<&Candidate>) = plan
         .candidates
         .iter()
-        .partition(|candidate| candidate.purge);
+        .partition(|candidate| candidate.swept.is_some());
+    let (purging, trashing): (Vec<&Candidate>, Vec<&Candidate>) =
+        whole.into_iter().partition(|candidate| candidate.purge);
 
     let mut outcome = CleanOutcome::default();
     // Trashed first, so that the `already_gone` check below sees them. Nothing
@@ -138,7 +145,52 @@ pub fn apply(plan: &CleanPlan, mut progress: impl FnMut(&Candidate)) -> CleanOut
     // function that destroys things, so it checks rather than trusts.
     trash_all(&trashing, &mut outcome, &mut progress);
     purge_all(&purging, &mut outcome, &mut progress, purge);
+    for candidate in sweeping {
+        progress(candidate);
+        if let Some(swept) = &candidate.swept {
+            sweep_one(&candidate.path, swept, &mut outcome);
+        }
+    }
     outcome
+}
+
+/// Date the fingerprints the plan found, so that the next sweep can tell the used
+/// from the unused. Removes nothing; for `clean` to call, never `preview`.
+pub fn watch(plan: &CleanPlan, now: std::time::SystemTime) {
+    crate::sweep::watch(&plan.unwatched, now);
+}
+
+/// Take from inside `path` what the plan named, holding off Cargo meanwhile.
+fn sweep_one(path: &Path, swept: &Swept, outcome: &mut CleanOutcome) {
+    let _held = match crate::sweep::hold(&swept.locks) {
+        Ok(held) => held,
+        // A build began after the plan was made, and what was unused may not be.
+        Err(reason) => {
+            outcome.failed.push(TrashFailure {
+                path: path.to_path_buf(),
+                reason,
+            });
+            return;
+        }
+    };
+
+    let mut freed = None;
+    for entry in &swept.entries {
+        // Gone since the plan, by Cargo's hand: nothing to do and nothing freed.
+        if std::fs::symlink_metadata(&entry.path)
+            .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+        {
+            continue;
+        }
+        match purge(&entry.path) {
+            Ok(()) => *freed.get_or_insert(0) += entry.allocated,
+            Err(failure) => outcome.failed.push(failure),
+        }
+    }
+    if let Some(freed) = freed {
+        outcome.swept.paths.push(path.to_path_buf());
+        outcome.swept.bytes += freed;
+    }
 }
 
 /// Trash everything in one call, and only fall back to one-at-a-time to find out
@@ -313,6 +365,7 @@ mod tests {
 
     fn candidate(path: &str, allocated: u64) -> Candidate {
         Candidate {
+            swept: None,
             path: PathBuf::from(path),
             rule: "node-modules".into(),
             tier: crate::Tier::Trash,
@@ -336,6 +389,7 @@ mod tests {
     fn plan_of(candidates: Vec<Candidate>) -> CleanPlan {
         let reclaimable = candidates.iter().map(|c| c.allocated).sum();
         CleanPlan {
+            unwatched: Vec::new(),
             candidates,
             reclaimable,
             excluded: Vec::new(),

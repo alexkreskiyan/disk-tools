@@ -549,6 +549,7 @@ name = "disk-tools-core"
 version = "0.10.0"
 dependencies = [
  "blake3",
+ "fs4",
  "globset",
  "rayon",
  "serde",
