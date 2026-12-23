@@ -862,6 +862,10 @@ two lines per rule is the cheaper side of that.
 | `requires-clean-repo` | skip a match whose repository has uncommitted work |
 | `older-than`, `min-size` | this part only, so "old `bin/`, any `obj/`" is sayable |
 
+A rule in the file replaces the built-ins, and an absent `requires-clean-repo` means `false`. So a
+`purge` rule that claims what a built-in guards, such as `**/target/`, and does not mention the key is
+named on stderr at every run. Write `true` or `false` and the message ends.
+
 **No pattern may leave its root.** `..` is refused wherever it appears — it is
 the only way a pattern could escape, and every way it could is a mistake that
 would otherwise be silent: the glob simply never matches and the part stops
