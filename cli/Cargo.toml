@@ -28,6 +28,8 @@ serde_ignored = "0.1"
 # A downloaded release held to its SHA256SUMS (`version add`). Pure Rust, and in the
 # tree already.
 sha2 = "0.10"
+# A volume's free space, on Windows too, without unsafe code here.
+fs4 = "0.13"
 indicatif = "0.17"
 # The TUI. Sets the workspace MSRV: 0.30 needs 1.86, 0.30.2 needs 1.88.
 ratatui = "0.30.2"

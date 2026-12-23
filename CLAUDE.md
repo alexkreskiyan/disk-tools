@@ -159,6 +159,7 @@ disc-tools/
 │   │   │   ├── measure.rs  # the sizing worker, its queue and its session cache
 │   │   │   └── removal.rs  # `D`: plan on a worker, ask, remove on a worker, say
 │   │   │                   #   only what is true while it runs
+│   │   ├── space.rs    # free space of each volume, before and after a removal
 │   │   ├── env.rs      # UserDirs + XDG from the environment — what the core refuses
 │   │   └── render/
 │   │       ├── mod.rs

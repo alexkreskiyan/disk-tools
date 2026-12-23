@@ -663,6 +663,18 @@ with anything outside the scanned tree is invisible. Sharing *within* the scan i
 detected on both platforms. Do not compare a Windows figure with a Unix one and
 conclude anything.
 
+So `clean` also reads the volume's free space before and after, and says what changed:
+
+```
+Removed 1 of 1. Freed 206.5M.
+Free space on /: 102.6G, was 102.4G (+203.4M).
+```
+
+The first line is a sum of sizes; the second is what the disk says. They part where files are APFS
+clones, whose bytes another file still holds, and where things went to the trash, which keeps its space
+until it is emptied. The second counts whatever else wrote to the volume meanwhile. `--json` carries it
+as `volumes`.
+
 ## Duplicates
 
 `--dup` changes what a candidate **is**: not what a rule claims, but a file whose

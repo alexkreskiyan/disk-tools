@@ -10,6 +10,7 @@ mod config;
 mod env;
 mod explain;
 mod render;
+mod space;
 mod ui;
 mod version;
 
@@ -542,16 +543,19 @@ fn remove(
     let spinner = ProgressBar::new_spinner();
     spinner.set_message(format!("Removing {} items…", planned.candidates.len()));
     spinner.enable_steady_tick(Duration::from_millis(100));
+    let before = space::Before::read(&planned.candidates);
     let outcome = apply(planned, |_| {});
+    let volumes = before.now();
     spinner.finish_and_clear();
 
     let shown = if report.json {
-        match render_outcome_json(&outcome) {
+        match render_outcome_json(&outcome, &volumes) {
             Ok(payload) => payload + "\n",
             Err(err) => return json_failed(err),
         }
     } else {
         render_outcome(&outcome, shared_was_removed(planned, &outcome))
+            + &space::report(&volumes, !outcome.trashed.paths.is_empty())
     };
     let code = emit(&shown, skipped, verbose);
     if !outcome.is_complete() {
