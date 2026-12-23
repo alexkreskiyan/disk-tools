@@ -9,6 +9,7 @@
 //! Without it `user-caches` matches nothing and two denylist entries go
 //! unenforced, so this is not plumbing: it is half of two safety rules.
 
+use crate::version::{Home, Source};
 use disk_tools_core::UserDirs;
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -34,6 +35,17 @@ pub fn user_dirs() -> UserDirs {
 /// platform path is the fallback, not the rule.
 pub fn xdg_config_home() -> Option<PathBuf> {
     read("XDG_CONFIG_HOME")
+}
+
+/// Where this tool's own versions are: the installers read the same variable.
+pub fn version_home() -> Option<Home> {
+    Home::locate(read("DISK_TOOLS_ROOT"), &user_dirs())
+}
+
+/// Where they are published, and for which target.
+pub fn release_source() -> Source {
+    let text = |name| read(name)?.into_os_string().into_string().ok();
+    Source::new(text("DISK_TOOLS_RELEASES"), text("DISK_TOOLS_TARGET"))
 }
 
 /// `%USERPROFILE%` first on Windows, and the order is not arbitrary.

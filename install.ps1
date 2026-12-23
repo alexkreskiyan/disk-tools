@@ -7,8 +7,11 @@
 # against a damaged download, not a substituted one. Nothing is written to the person's
 # environment; the line PATH needs is printed. Windows PowerShell 5.1 runs it as well as `pwsh`.
 #
-# DISK_TOOLS_BIN moves where the program goes (default %LOCALAPPDATA%\Programs\disk-tools),
-# DISK_TOOLS_RELEASES the base read from, DISK_TOOLS_TARGET the target (default this machine's).
+# The layout is `disk-tools version`'s: <root>\versions\v<version>\ holds the program, and
+# <root>\current, a junction, points at the version in use. PATH names <root>\current.
+#
+# DISK_TOOLS_ROOT moves the root (default %LOCALAPPDATA%\Programs\disk-tools; `disk-tools version`
+# reads it too), DISK_TOOLS_RELEASES the base read from, DISK_TOOLS_TARGET the target (default this machine's).
 
 param([Parameter(Position = 0)][string]$Tag)
 
@@ -18,7 +21,7 @@ Set-StrictMode -Version Latest
 $ProgressPreference = 'SilentlyContinue'
 
 $base = if ($env:DISK_TOOLS_RELEASES) { $env:DISK_TOOLS_RELEASES } else { 'https://packages.kreskiyan.com/api/v1/repositories/generic-releases-disk-tools/download/' }
-$bin = if ($env:DISK_TOOLS_BIN) { $env:DISK_TOOLS_BIN } else { Join-Path $env:LOCALAPPDATA 'Programs\disk-tools' }
+$root = if ($env:DISK_TOOLS_ROOT) { $env:DISK_TOOLS_ROOT } else { Join-Path $env:LOCALAPPDATA 'Programs\disk-tools' }
 
 function Stop-Install([string]$Why) { [Console]::Error.WriteLine("install: $Why"); exit 1 }
 
@@ -73,15 +76,23 @@ try {
     }
 
     Expand-Archive -Path $zip -DestinationPath (Join-Path $work 'unpacked') -Force
-    New-Item -ItemType Directory -Force $bin | Out-Null
+    $installed = Join-Path (Join-Path $root 'versions') $Tag
+    New-Item -ItemType Directory -Force $installed | Out-Null
     # Windows refuses to overwrite a program that runs: said by the copy itself, the old one stays.
-    Copy-Item -Force (Join-Path $work 'unpacked/disk-tools.exe') (Join-Path $bin 'disk-tools.exe')
+    Copy-Item -Force (Join-Path $work 'unpacked/disk-tools.exe') (Join-Path $installed 'disk-tools.exe')
+    $current = Join-Path $root 'current'
+    # The link goes, never what it points at: `Remove-Item` on a junction could empty the version.
+    if (Test-Path $current) { [IO.Directory]::Delete($current) }
+    # Off Windows only the tests run this, and there are no junctions there.
+    $kind = if ($env:OS -eq 'Windows_NT') { 'Junction' } else { 'SymbolicLink' }
+    New-Item -ItemType $kind -Path $current -Target $installed | Out-Null
 } finally {
     Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 }
 
-"installed disk-tools $Tag ($target) into $bin"
-if (($env:PATH -split [IO.Path]::PathSeparator) -notcontains $bin) {
+"installed disk-tools $Tag ($target) into $root"
+'to update: disk-tools version add latest --set'
+if (($env:PATH -split [IO.Path]::PathSeparator) -notcontains $current) {
     'add it to PATH, once, for this account:'
-    "    [Environment]::SetEnvironmentVariable('Path', '$bin;' + [Environment]::GetEnvironmentVariable('Path', 'User'), 'User')"
+    "    [Environment]::SetEnvironmentVariable('Path', '$current;' + [Environment]::GetEnvironmentVariable('Path', 'User'), 'User')"
 }

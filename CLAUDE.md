@@ -143,9 +143,11 @@ disc-tools/
 ├── cli/                # disk-tools (bin) — CLI frontend
 │   ├── Cargo.toml      # clap, yaml_serde, serde, serde_ignored, indicatif, unicode-width
 │   ├── src/
-│   │   ├── main.rs     # verb dispatch (scan | preview | clean | ui); spinner to stderr
+│   │   ├── main.rs     # verb dispatch (scan | preview | clean | ui | config | version); spinner to stderr
 │   │   ├── explain.rs  # --explain: what would happen, and where each value came from
 │   │   ├── args.rs     # clap derive; parse_size, parse_duration; Mode
+│   │   ├── version/    # `disk-tools version`: name.rs (what may become a path), home.rs
+│   │   │               #   (versions/ and the `current` link), source.rs (the release set)
 │   │   ├── config/     # locate/parse/validate the YAML file; `config init`
 │   │   ├── ui/         # the TUI
 │   │   │   ├── term.rs     # restores the terminal on every path
@@ -281,6 +283,11 @@ Invariants worth keeping in mind:
   acting would make it a log line; the point of a check is that it happens first.
   It names every flag passed, including the display-only ones, because a flag
   passed and never mentioned reads as a flag ignored.
+- **`version` is the only verb that uses the network**, through the system's `curl` and `tar`: a TLS
+  stack would bring C code, which `lint-windows` cannot build on a Unix host. It reads no config — a
+  file only a newer version understands must not stop the update to it — and a version's name is
+  parsed before it becomes a path. The installers write the layout `version/home.rs` reads: change
+  both or neither.
 - **Hardlink collapse cost nothing to write.** `dedup::attribute` zeroes every
   name of an inode but one, and a zeroed entry fails the duplicate pass's first
   filter — which is exactly right, since removing one name frees no bytes. The

@@ -152,31 +152,32 @@ ok "publish: rehearsals in numeric order"
 
 # --- install ----------------------------------------------------------------------------
 export DISK_TOOLS_RELEASES="$RELEASE_SET/download/" DISK_TOOLS_TARGET=x86_64-unknown-linux-gnu
-DISK_TOOLS_BIN="$T/bin" sh "$T/set/files/install.sh" > /dev/null
+DISK_TOOLS_ROOT="$T/root" DISK_TOOLS_BIN="$T/bin" sh "$T/set/files/install.sh" > /dev/null
 [ "$("$T/bin/disk-tools")" = "disk-tools 0.1.0 one" ] || fail "install: not the latest: $("$T/bin/disk-tools")"
 ok "install: the latest"
-DISK_TOOLS_BIN="$T/bin" sh "$T/set/files/install.sh" v0.0.9 > /dev/null
+DISK_TOOLS_ROOT="$T/root" DISK_TOOLS_BIN="$T/bin" sh "$T/set/files/install.sh" v0.0.9 > /dev/null
 [ "$("$T/bin/disk-tools")" = "disk-tools 0.0.9 old" ] || fail "install: not the version named"
-ok "install: the version named"
-DISK_TOOLS_TARGET=riscv64-unknown-linux-gnu DISK_TOOLS_BIN="$T/bin2" refuses "install: no package for the machine" "no package" \
+[ -x "$T/root/versions/v0.1.0/disk-tools" ] || fail "install: the version before is gone"
+ok "install: the version named, the one before kept"
+DISK_TOOLS_TARGET=riscv64-unknown-linux-gnu DISK_TOOLS_ROOT="$T/root" DISK_TOOLS_BIN="$T/bin2" refuses "install: no package for the machine" "no package" \
   sh "$T/set/files/install.sh"
 # install.ps1, where there is a PowerShell to run it: the program's `.exe` here is a script.
 if command -v pwsh > /dev/null; then
-  ps1() { DISK_TOOLS_TARGET=x86_64-pc-windows-gnu DISK_TOOLS_BIN="$1" pwsh -NoProfile -File "$T/set/files/install.ps1" "${@:2}"; }
+  ps1() { DISK_TOOLS_TARGET=x86_64-pc-windows-gnu DISK_TOOLS_ROOT="$1" pwsh -NoProfile -File "$T/set/files/install.ps1" "${@:2}"; }
   ps1 "$T/ps" > /dev/null
-  [ "$(sh "$T/ps/disk-tools.exe")" = "disk-tools 0.1.0 one" ] || fail "install.ps1: not the latest"
+  [ "$(sh "$T/ps/current/disk-tools.exe")" = "disk-tools 0.1.0 one" ] || fail "install.ps1: not the latest"
   ps1 "$T/ps" v0.0.9 > /dev/null
-  [ "$(sh "$T/ps/disk-tools.exe")" = "disk-tools 0.0.9 old" ] || fail "install.ps1: not the version named"
+  [ "$(sh "$T/ps/current/disk-tools.exe")" = "disk-tools 0.0.9 old" ] || fail "install.ps1: not the version named"
   echo "0000  disk-tools-v0.0.9-x86_64-pc-windows-gnu.zip" > "$T/set/files/disk-tools/v0.0.9/SHA256SUMS"
   refuses "install.ps1: a damaged download" "SHA-256" ps1 "$T/ps2" v0.0.9
-  [ ! -e "$T/ps2/disk-tools.exe" ] || fail "install.ps1: a damaged download installed"
+  [ ! -e "$T/ps2/current" ] || fail "install.ps1: a damaged download installed"
   ok "install.ps1: the latest, the version named"
 else
   echo "skipped: install.ps1 (no pwsh here)"
 fi
 
 echo "0000  disk-tools-v0.1.0-x86_64-unknown-linux-gnu.tar.gz" > "$T/set/files/disk-tools/v0.1.0/SHA256SUMS"
-DISK_TOOLS_BIN="$T/bin3" refuses "install: a damaged download" "SHA-256" sh "$T/set/files/install.sh" v0.1.0
+DISK_TOOLS_ROOT="$T/root" DISK_TOOLS_BIN="$T/bin3" refuses "install: a damaged download" "SHA-256" sh "$T/set/files/install.sh" v0.1.0
 [ ! -e "$T/bin3/disk-tools" ] || fail "install: a damaged download installed"
 
 echo "all passed"

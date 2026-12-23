@@ -6,6 +6,7 @@
 //! (Task 8).
 
 use crate::config::Config;
+use crate::version::VersionAction;
 use clap::{Parser, Subcommand};
 use disk_tools_core::{
     CleanOptions, DetectOptions, DuplicateRules, Keep, RuleError, Rules, ScanOptions, UserDirs,
@@ -86,6 +87,14 @@ pub enum Command {
     Config {
         #[command(subcommand)]
         action: ConfigAction,
+    },
+
+    /// Install, switch and remove released versions of disk-tools itself.
+    ///
+    /// To update: `disk-tools version add latest --set`.
+    Version {
+        #[command(subcommand)]
+        action: VersionAction,
     },
 }
 
@@ -510,6 +519,9 @@ pub enum Mode {
     /// Write the default configuration to `target`.
     ConfigInit { target: PathBuf, force: bool },
 
+    /// This tool's own versions; nothing of the disk it measures.
+    Version(VersionAction),
+
     /// Open the browser at this directory.
     Ui {
         root: PathBuf,
@@ -617,6 +629,8 @@ impl Args {
             } => config_path
                 .map(|target| Mode::ConfigInit { target, force })
                 .ok_or(ResolveError::NoConfigPath),
+
+            Command::Version { action } => Ok(Mode::Version(action)),
 
             // One function for both, so that "the two verbs take the same flags
             // and resolve them the same way" is a property of the code rather

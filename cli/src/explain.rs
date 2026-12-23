@@ -22,6 +22,15 @@ use std::path::Path;
 pub fn explain(mode: &Mode, config: Option<&Path>, verbose: bool) -> String {
     let mut out = String::new();
 
+    // No rule concerns it and no config is read for it, so naming either would
+    // be about some other command.
+    if let Mode::Version(action) = mode {
+        return match crate::env::version_home() {
+            Some(home) => crate::version::describe(action, &home, &crate::env::release_source()),
+            None => "No home directory in this environment; set DISK_TOOLS_ROOT.\n".into(),
+        };
+    }
+
     match config {
         Some(path) => {
             let _ = writeln!(out, "Configuration: {}", path.display());
@@ -63,6 +72,7 @@ pub fn explain(mode: &Mode, config: Option<&Path>, verbose: bool) -> String {
                 let _ = writeln!(out, "It refuses an existing file without -f.");
             }
         }
+        Mode::Version(_) => {}
     }
 
     out
