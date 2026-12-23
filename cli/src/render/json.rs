@@ -14,6 +14,7 @@
 //! and the other an outcome. Giving them one shape with half the fields null
 //! would make every consumer branch on emptiness to discover which it had.
 
+use crate::space::Volume;
 use disk_tools_core::{CleanOutcome, CleanPlan, Excluded, Kept, ScanTree, Searched};
 use serde::Serialize;
 use std::path::Path;
@@ -118,9 +119,19 @@ struct DupCopy<'a> {
     shared: bool,
 }
 
-/// What a cleanup actually did: the two halves and every failure.
-pub fn render_outcome_json(outcome: &CleanOutcome) -> serde_json::Result<String> {
-    serde_json::to_string_pretty(outcome)
+/// What a cleanup actually did: the two halves, every failure, and what the
+/// volumes say of it.
+pub fn render_outcome_json(
+    outcome: &CleanOutcome,
+    volumes: &[Volume],
+) -> serde_json::Result<String> {
+    #[derive(Serialize)]
+    struct Document<'a> {
+        #[serde(flatten)]
+        outcome: &'a CleanOutcome,
+        volumes: &'a [Volume],
+    }
+    serde_json::to_string_pretty(&Document { outcome, volumes })
 }
 
 #[cfg(test)]
@@ -429,7 +440,7 @@ mod tests {
             }],
         };
 
-        let json = render_outcome_json(&outcome).expect("serialize");
+        let json = render_outcome_json(&outcome, &[]).expect("serialize");
         let parsed: CleanOutcome = serde_json::from_str(&json).expect("parse back");
         assert_eq!(parsed, outcome);
 

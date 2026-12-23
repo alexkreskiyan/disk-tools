@@ -2440,3 +2440,30 @@ fn a_tab_offers_the_rules_and_tags_of_the_config_named() {
         ["rust-target"]
     );
 }
+
+/// The one figure in the outcome that is the volume's and not a sum of sizes.
+#[test]
+fn a_removal_reports_the_free_space_before_and_after() {
+    let (dir, config) = selectable();
+    let tree = dir.path().join("tree");
+    let tree = tree.to_str().expect("utf8");
+
+    let one = run(&["clean", tree, "--config", &config, "--rule", "broad"]);
+    assert!(one.status.success(), "{one:?}");
+    let said = String::from_utf8_lossy(&one.stdout);
+    assert!(said.contains("Free space on "), "{said}");
+    assert!(!said.contains("trash"), "nothing went there: {said}");
+
+    let other = run(&[
+        "clean", tree, "--config", &config, "--rule", "logs", "--json",
+    ]);
+    let outcome: serde_json::Value = serde_json::from_slice(&other.stdout).expect("json");
+    assert_eq!(outcome["volumes"].as_array().expect("volumes").len(), 1);
+    assert_eq!(
+        outcome["purged"]["paths"].as_array().expect("paths").len(),
+        1
+    );
+
+    let preview = run(&["preview", tree, "--config", &config]);
+    assert!(!String::from_utf8_lossy(&preview.stdout).contains("Free space"));
+}
