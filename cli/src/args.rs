@@ -6,9 +6,10 @@
 //! (Task 8).
 
 use crate::completions;
-use crate::config::Config;
+use crate::config::{Config, Tags};
 use crate::version::VersionAction;
 use clap::{Parser, Subcommand};
+use clap_complete::engine::ArgValueCandidates;
 use disk_tools_core::{
     CleanOptions, DetectOptions, DuplicateRules, Keep, RuleError, Rules, ScanOptions, UserDirs,
     age_rule, user_path,
@@ -225,6 +226,21 @@ pub struct CleanArgs {
     /// adding to it.
     #[arg(long = "keep-in", value_name = "PATH", requires = "dup")]
     pub keep_in: Vec<PathBuf>,
+
+    /// Take only what this rule claims. Repeatable; adds to --tag.
+    ///
+    /// What is left is a part of the whole plan: the other rules still claim
+    /// first, and what they claim is left alone. A rule the file has switched off
+    /// runs when it is named here. With --dup it names a duplicate rule.
+    #[arg(long, value_name = "NAME", add = ArgValueCandidates::new(completions::rules))]
+    pub rule: Vec<String>,
+
+    /// Take only what the rules carrying this tag claim. Repeatable; adds to --rule.
+    ///
+    /// A rule gets its tags in the file, `tags: [nightly]`. One switched off stays
+    /// off.
+    #[arg(long, value_name = "TAG", add = ArgValueCandidates::new(completions::tags))]
+    pub tag: Vec<String>,
 
     /// Drop everything that needs per-item confirmation.
     ///
@@ -675,18 +691,62 @@ impl Args {
         // output rather than merely as something old, which is what decides its
         // tier.
         let mut rules = config.rules;
+        let mut duplicate_rules = config.duplicate_rules;
         let clean_settings = config.clean;
+
+        // One list is selected from, the one the run takes its candidates from.
+        // Under `--dup` the clean rules only prune, and all of them go on doing it.
+        let selection = Selection {
+            rules: &clean.rule,
+            tags: &clean.tag,
+        };
+        let mut only = if clean.dup {
+            for rule in &mut duplicate_rules {
+                rule.enabled |= clean.rule.contains(&rule.name);
+            }
+            let known: Vec<_> = duplicate_rules.iter().map(|r| r.name.as_str()).collect();
+            selection.of(&known, &config.duplicate_tags)?
+        } else {
+            for rule in &mut rules {
+                rule.enabled |= clean.rule.contains(&rule.name);
+            }
+            let known: Vec<_> = rules.iter().map(|r| r.name.as_str()).collect();
+            selection.of(&known, &config.rule_tags)?
+        };
+
         if let Some(older_than) = clean.older_than {
-            rules.push(age_rule(older_than));
+            let rule = age_rule(older_than);
+            // Asked for on this command line as much as any rule named there.
+            if let Some(only) = &mut only {
+                only.push(rule.name.clone());
+            }
+            rules.push(rule);
         }
 
-        let rules = Rules::new(rules, &user_dirs).map_err(ResolveError::Rule)?;
+        let mut rules = Rules::new(rules, &user_dirs).map_err(ResolveError::Rule)?;
         // A path narrows the walk to itself; the rules still apply within it,
         // and one rooted elsewhere simply matches nothing — `Rules::prunes` sees
         // to that. With no path, the rules say where to look, which is what
         // `root` is required for.
-        let duplicate_rules =
-            DuplicateRules::new(config.duplicate_rules, &user_dirs).map_err(ResolveError::Rule)?;
+        let mut duplicate_rules =
+            DuplicateRules::new(duplicate_rules, &user_dirs).map_err(ResolveError::Rule)?;
+        // Named, and yet nothing of it could be compiled on this machine — an
+        // unknown `%LOCALAPPDATA%`, say. Going on would report a clean disk.
+        let compiled = if clean.dup {
+            duplicate_rules.compiled()
+        } else {
+            &rules
+        };
+        if let Some(name) = clean.rule.iter().find(|name| compiled.get(name).is_none()) {
+            return Err(ResolveError::CannotRun(name.clone()));
+        }
+        if let Some(only) = &only {
+            if clean.dup {
+                duplicate_rules = duplicate_rules.only(only);
+            } else {
+                rules = rules.only(only);
+            }
+        }
 
         // A path narrows the walk to itself. Without one, **the rules of the
         // mode being run** say where to look: the clean rules for an ordinary
@@ -815,6 +875,55 @@ impl Args {
     }
 }
 
+/// `--rule` and `--tag`, as typed.
+struct Selection<'a> {
+    rules: &'a [String],
+    tags: &'a [String],
+}
+
+impl Selection<'_> {
+    /// The names to take, or `None` when neither flag was passed.
+    ///
+    /// A name or a tag no rule has is an error. Taken as "nothing", a typo in a
+    /// scheduled command would look like a clean disk for ever.
+    fn of(&self, known: &[&str], tagged: &Tags) -> Result<Option<Vec<String>>, ResolveError> {
+        if self.rules.is_empty() && self.tags.is_empty() {
+            return Ok(None);
+        }
+        let mut names = Vec::new();
+        for name in self.rules {
+            if !known.contains(&name.as_str()) {
+                return Err(ResolveError::Unselectable {
+                    flag: "--rule",
+                    given: name.clone(),
+                    known: known.iter().map(|name| (*name).to_owned()).collect(),
+                });
+            }
+            names.push(name.clone());
+        }
+        for tag in self.tags {
+            let before = names.len();
+            names.extend(
+                tagged
+                    .iter()
+                    .filter(|(_, tags)| tags.contains(tag))
+                    .map(|(name, _)| name.clone()),
+            );
+            if names.len() == before {
+                let mut known: Vec<_> = tagged.values().flatten().cloned().collect();
+                known.sort();
+                known.dedup();
+                return Err(ResolveError::Unselectable {
+                    flag: "--tag",
+                    given: tag.clone(),
+                    known,
+                });
+            }
+        }
+        Ok(Some(names))
+    }
+}
+
 /// Why the arguments could not be turned into work.
 #[derive(Debug)]
 pub enum ResolveError {
@@ -824,6 +933,14 @@ pub enum ResolveError {
     /// `%APPDATA%`, no `XDG_CONFIG_HOME`. Guessing would put a file somewhere
     /// the user would never look for it.
     NoConfigPath,
+    /// `--rule` or `--tag` with something no rule in force answers to.
+    Unselectable {
+        flag: &'static str,
+        given: String,
+        known: Vec<String>,
+    },
+    /// `--rule` with a rule every part of which was dropped.
+    CannotRun(String),
 }
 
 impl ResolveError {
@@ -836,6 +953,7 @@ impl ResolveError {
     pub fn about(&self) -> Option<&'static str> {
         match self {
             ResolveError::Rule(_) | ResolveError::NoConfigPath => Some("config"),
+            ResolveError::Unselectable { .. } | ResolveError::CannotRun(_) => None,
         }
     }
 }
@@ -844,6 +962,19 @@ impl std::fmt::Display for ResolveError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ResolveError::Rule(err) => write!(f, "{err}"),
+            ResolveError::CannotRun(name) => write!(
+                f,
+                "--rule {name}: none of its parts can apply on this machine; \
+                 `--explain` without the flag says why"
+            ),
+            ResolveError::Unselectable { flag, given, known } => {
+                write!(f, "{flag} {given}: no rule has that ")?;
+                f.write_str(if *flag == "--tag" { "tag" } else { "name" })?;
+                match known.as_slice() {
+                    [] => f.write_str("; none has any"),
+                    known => write!(f, "; there are: {}", known.join(", ")),
+                }
+            }
             ResolveError::NoConfigPath => write!(
                 f,
                 "cannot tell where your config directory is; pass --config with a path"

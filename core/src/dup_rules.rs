@@ -136,6 +136,13 @@ impl DuplicateRules {
         DuplicateRules::new(builtin_duplicate_rules(), dirs).expect("built-in globs are valid")
     }
 
+    /// Search only these rules' pools, by name. A file another rule's pool holds
+    /// stays out of them, as it does in a whole run.
+    pub fn only(mut self, names: &[String]) -> Self {
+        self.matching = self.matching.only(names);
+        self
+    }
+
     pub fn is_empty(&self) -> bool {
         self.matching.is_empty()
     }
@@ -189,6 +196,9 @@ impl DuplicateRules {
     pub fn pool(&self, path: &Path, facts: &Facts<'_>) -> Option<Pool<'_>> {
         let part = self.matching.claiming(path, facts)?;
         let index = self.matching.rule_index_at(part);
+        if !self.matching.takes(index) {
+            return None;
+        }
         let rule = self.matching.rule_at(part);
         let policy = &self.policy[index];
         Some(Pool {

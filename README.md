@@ -870,6 +870,33 @@ claiming anything.
 `min-size` on a part narrows the plan just as `--min-size` does, and the report
 says which of the two applied. They are different things to go and change.
 
+### Running some of the rules
+
+One file can serve a nightly run and a full cleanup:
+
+```yaml
+clean-rules:
+  - name: rust-target
+    tier: purge
+    tags: [nightly]
+    parts: [...]
+  - name: app-caches
+    tier: purge
+    enabled: false        # runs only when named
+    parts: [...]
+```
+
+```bash
+disk-tools clean --tag nightly
+disk-tools clean --rule app-caches
+```
+
+**A selection is a part of the whole plan.** Every rule still claims in list order, and what the
+others claim is left alone — it does not fall to a broader rule further down, which might destroy what
+an earlier one asks about. So `--rule` may find less than its patterns match; `--explain` marks which
+rules are taken from. A name or tag no rule has is an error, exit 2: in a scheduled run a typo must not
+look like a clean disk.
+
 ### Where duplicates are looked for
 
 `duplicate-rules:` has the same parts, and they mean something else:
@@ -990,6 +1017,8 @@ optional**; without it the roots of your configured rules are walked, see
 | `--dup` | Look for **duplicate files** instead of what the clean rules claim. Without a PATH it walks the roots of your `duplicate-rules:`. No config key — a file that switched what `clean` removes would do it invisibly | the plan |
 | `--keep <RULE>` | Which copy of a group stays: `first`, `oldest-created`, `newest-created`, `oldest-modified`, `newest-modified`. **Overrides every rule's own.** Requires `--dup` | the plan |
 | `--keep-in <PATH>` | Prefer to keep copies under this path; repeatable, earlier wins, beats `--keep`. Replaces a rule's own list rather than extending it. Requires `--dup` | the plan |
+| `--rule <NAME>` | Take only what this rule claims; repeatable. A rule with `enabled: false` runs when it is named. Under `--dup` it names a duplicate rule | the plan |
+| `--tag <TAG>` | Take only what the rules tagged with this claim; repeatable, and adds to `--rule` | the plan |
 | `--safe` | Drop everything that needs confirming. Keeps `purge` and `trash` — it is about confirmation, not about destinations | the plan |
 | `--min-size <SIZE>` | Ignore anything smaller. **Narrows the plan, not just the printout** — unlike `scan`'s flag of the same name, what is shown is what `clean` removes. Defaults to 0, or to **1 MiB under `--dup`**, where it decides how much is read | the plan |
 | `--older-than <DURATION>` | Also offer anything untouched for this long: `90d`, `2w`, `6m`, `1y`. A bare number is rejected — `90` could mean seconds as easily as days. `m` is 30 days, `y` is 365. **Refused with `--dup`**, where it would mean the opposite: it works by adding a rule, and under `--dup` the rules only prune | the plan |

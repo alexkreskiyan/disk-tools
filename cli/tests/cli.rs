@@ -2245,3 +2245,198 @@ fn the_completion_stub_needs_no_config() {
     let stub = String::from_utf8_lossy(&output.stdout).into_owned();
     assert!(stub.contains("compdef"), "{stub}");
 }
+
+// ---- --rule and --tag ----------------------------------------------------------
+
+/// A folder claimed by one rule inside a folder a broader, later rule would take
+/// whole, a rule that is off, and a tag.
+const SELECTABLE: &str = r#"
+clean-rules:
+  - name: careful
+    tier: confirm
+    parts: [{ root: "*", includes: ["**/keep/"] }]
+  - name: broad
+    tier: purge
+    tags: [nightly]
+    parts: [{ root: "*", includes: ["**/keep/", "**/junk/"] }]
+  - name: logs
+    tier: purge
+    tags: nightly
+    parts: [{ root: "*", includes: ["**/*.log"] }]
+  - name: seldom
+    tier: purge
+    enabled: false
+    parts: [{ root: "*", includes: ["**/seldom/"] }]
+  - name: elsewhere
+    tier: purge
+    parts: [{ root: "%LOCALAPPDATA%/x", includes: ["**"] }]
+"#;
+
+fn selectable() -> (tempfile::TempDir, String) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for name in ["keep", "junk", "seldom"] {
+        std::fs::create_dir_all(dir.path().join("tree").join(name)).expect("mkdir");
+        std::fs::write(dir.path().join("tree").join(name).join("f"), "content").expect("write");
+    }
+    std::fs::write(dir.path().join("tree/a.log"), "content").expect("write");
+    let config = dir.path().join("config.yml");
+    std::fs::write(&config, SELECTABLE).expect("write");
+    let config = config.to_str().expect("utf8").to_owned();
+    (dir, config)
+}
+
+/// The names in the plan, with the rule that claimed each.
+fn planned(dir: &Path, config: &str, flags: &[&str]) -> Vec<String> {
+    let tree = dir.join("tree");
+    let mut args = vec!["preview", tree.to_str().expect("utf8"), "--json"];
+    args.extend(["--config", config]);
+    args.extend(flags);
+    let output = run(&args);
+    assert!(output.status.success(), "{flags:?}: {output:?}");
+    let plan: serde_json::Value = serde_json::from_slice(&output.stdout).expect("json");
+    plan["candidates"]
+        .as_array()
+        .expect("candidates")
+        .iter()
+        .map(|one| {
+            let path = Path::new(one["path"].as_str().expect("a path"));
+            let name = path.file_name().expect("a name").to_string_lossy();
+            format!("{name} {}", one["rule"].as_str().expect("a rule"))
+        })
+        .collect()
+}
+
+#[test]
+fn a_selection_is_a_part_of_the_whole_plan() {
+    let (dir, config) = selectable();
+    assert_eq!(
+        planned(dir.path(), &config, &[]),
+        ["a.log logs", "junk broad", "keep careful"]
+    );
+
+    // `broad` matches `keep/` too. Alone it must not get it: `careful` claims
+    // it, and says to ask first.
+    assert_eq!(
+        planned(dir.path(), &config, &["--rule", "broad"]),
+        ["junk broad"]
+    );
+    assert_eq!(
+        planned(dir.path(), &config, &["--tag", "nightly"]),
+        ["a.log logs", "junk broad"]
+    );
+    // The two add up.
+    assert_eq!(
+        planned(
+            dir.path(),
+            &config,
+            &["--tag", "nightly", "--rule", "careful"]
+        ),
+        ["a.log logs", "junk broad", "keep careful"]
+    );
+    // Off in the file, and named here.
+    assert_eq!(
+        planned(dir.path(), &config, &["--rule", "seldom"]),
+        ["seldom seldom"]
+    );
+    // The flag brings its own rule, which a selection does not leave out.
+    assert_eq!(
+        planned(
+            dir.path(),
+            &config,
+            &["--rule", "logs", "--older-than", "0d"]
+        ),
+        ["tree old"]
+    );
+}
+
+#[test]
+fn selecting_what_is_not_there_is_an_error_and_not_a_clean_disk() {
+    let (dir, config) = selectable();
+    let tree = dir.path().join("tree");
+    for (flags, named) in [
+        (["--rule", "brod"], "broad"),
+        (["--tag", "nightli"], "nightly"),
+        // A Windows directory: known there, and there it is a rule like any.
+        #[cfg(unix)]
+        (["--rule", "elsewhere"], "elsewhere"),
+    ] {
+        let output = run(&[
+            "clean",
+            tree.to_str().expect("utf8"),
+            "--config",
+            &config,
+            flags[0],
+            flags[1],
+        ]);
+        assert_eq!(output.status.code(), Some(2), "{flags:?}: {output:?}");
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(said.contains(named), "{flags:?}: {said}");
+    }
+    assert!(tree.join("junk/f").exists(), "and nothing was removed");
+}
+
+#[test]
+fn only_the_selected_pool_is_searched() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for name in ["one", "two"] {
+        let folder = dir.path().join("tree").join(name);
+        std::fs::create_dir_all(&folder).expect("mkdir");
+        for copy in ["a", "b"] {
+            std::fs::write(folder.join(copy), "the same content").expect("write");
+        }
+    }
+    let config = dir.path().join("config.yml");
+    std::fs::write(
+        &config,
+        r#"
+duplicate-rules:
+  - name: one
+    parts: [{ root: "*", includes: ["**/one/**"] }]
+  - name: rest
+    tags: [slow]
+    parts: [{ root: "*", includes: ["**"] }]
+"#,
+    )
+    .expect("write");
+    let tree = dir.path().join("tree");
+    let groups = |more: &[&str]| -> Vec<String> {
+        let mut args = vec!["preview", tree.to_str().expect("utf8"), "--dup", "--json"];
+        args.extend(["--min-size", "0", "--config"]);
+        args.push(config.to_str().expect("utf8"));
+        args.extend(more);
+        let output = run(&args);
+        assert!(output.status.success(), "{more:?}: {output:?}");
+        let plan: serde_json::Value = serde_json::from_slice(&output.stdout).expect("json");
+        let names = |key: &str| -> Vec<String> {
+            let all = plan[key].as_array().expect("a list").iter();
+            all.map(|one| one["rule"].as_str().expect("a rule").to_owned())
+                .collect()
+        };
+        assert_eq!(names("groups"), names("pools"), "searched, and found there");
+        names("groups")
+    };
+
+    assert_eq!(groups(&[]), ["one", "rest"]);
+    assert_eq!(groups(&["--rule", "one"]), ["one"]);
+    // `rest` matches everything, and still does not get the files of `one`: with
+    // them there would be a group of four, kept under `one/`.
+    assert_eq!(groups(&["--tag", "slow"]), ["rest"]);
+}
+
+#[test]
+fn a_tab_offers_the_rules_and_tags_of_the_config_named() {
+    let (dir, config) = selectable();
+    assert_eq!(
+        tab(dir.path(), &["clean", "--config", &config, "--rule", "s"]),
+        ["seldom"]
+    );
+    assert_eq!(
+        tab(dir.path(), &["clean", "--config", &config, "--tag", ""]),
+        ["nightly"]
+    );
+    // No config anywhere: the built-in rules.
+    assert_eq!(
+        tab(dir.path(), &["preview", "--rule", "rust"]),
+        ["rust-target"]
+    );
+}

@@ -24,6 +24,7 @@ use disk_tools_core::{
     DuplicateRule, Keep, Part, Rule, Tier, UserDirs, builtin_duplicate_rules, builtin_rules,
 };
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -151,6 +152,10 @@ duplicates:
 #   trash     moves it to the OS trash. No confirmation.
 #   confirm   nothing, until you pass --yes. The default when `tier` is absent.
 #
+# `enabled: false` keeps a rule in the file without running it; `--rule <name>`
+# runs it once all the same. `tags: [nightly]` is what `--tag nightly` selects
+# by. Either flag takes a part of what a whole run would, never anything else.
+#
 # `--safe` drops what needs confirming, so it keeps *both* of the others: purge
 # is a stronger claim of regenerability than trash, not a weaker one. Anything
 # but `confirm` is a claim this tool cannot check — it takes your word and acts.
@@ -205,6 +210,11 @@ pub struct Config {
     /// — an absent list is not a request to search nowhere.
     pub duplicate_rules: Vec<DuplicateRule>,
 
+    /// What `--tag` selects by. Beside the rules rather than on them: a tag
+    /// decides nothing about a path, so the core has no use for it.
+    pub rule_tags: Tags,
+    pub duplicate_tags: Tags,
+
     // Merged against the flags in `Args::resolve`, which is the only place the
     // order flag > file > default is expressed.
     pub scan: ScanSettings,
@@ -217,11 +227,16 @@ pub struct Config {
     pub warnings: Vec<String>,
 }
 
+/// The tags of each rule that has any, by the rule's name.
+pub type Tags = BTreeMap<String, Vec<String>>;
+
 impl Default for Config {
     fn default() -> Self {
         Config {
             rules: builtin_rules(),
             duplicate_rules: builtin_duplicate_rules(),
+            rule_tags: Tags::new(),
+            duplicate_tags: Tags::new(),
             scan: ScanSettings::default(),
             report: ReportSettings::default(),
             clean: CleanSettings::default(),
@@ -466,6 +481,18 @@ fn parse(path: &Path, text: &str) -> Result<Config, ConfigError> {
     // Absent means "say nothing about rules", which leaves the built-ins alone.
     // An explicitly empty list means "no rules", which is a thing a user may
     // legitimately want and is not the same statement.
+    let rule_tags = tags(
+        file.clean_rules
+            .iter()
+            .flatten()
+            .map(|rule| (&rule.name, &rule.tags)),
+    );
+    let duplicate_tags = tags(
+        file.duplicate_rules
+            .iter()
+            .flatten()
+            .map(|rule| (&rule.name, &rule.tags)),
+    );
     let rules = match file.clean_rules {
         Some(entries) => convert(entries).map_err(invalid)?,
         None => builtin_rules(),
@@ -478,6 +505,8 @@ fn parse(path: &Path, text: &str) -> Result<Config, ConfigError> {
     Ok(Config {
         rules,
         duplicate_rules,
+        rule_tags,
+        duplicate_tags,
         scan: ScanSettings {
             one_file_system: file.scan.one_file_system,
         },
@@ -517,6 +546,12 @@ fn parse(path: &Path, text: &str) -> Result<Config, ConfigError> {
         },
         warnings,
     })
+}
+
+fn tags<'a>(rules: impl Iterator<Item = (&'a Option<String>, &'a Option<Strings>)>) -> Tags {
+    rules
+        .filter_map(|(name, tags)| Some((name.clone()?, tags.clone()?.into_vec())))
+        .collect()
 }
 
 /// `serde_ignored`'s path, as a user could find it in their file.
@@ -872,6 +907,7 @@ struct RuleEntry {
     name: Option<String>,
     tier: Option<String>,
     enabled: Option<bool>,
+    tags: Option<Strings>,
     parts: Option<Vec<PartEntry>>,
 
     // Everything a rule used to carry itself, kept only to say where it went.
@@ -896,6 +932,7 @@ struct DupRuleEntry {
     name: Option<String>,
     tier: Option<String>,
     enabled: Option<bool>,
+    tags: Option<Strings>,
     keep: Option<String>,
     keep_in: Option<Strings>,
     parts: Option<Vec<PartEntry>>,
@@ -924,7 +961,7 @@ struct PartEntry {
 
 /// One pattern or several. `includes = "**/target/"` is the obvious thing to
 /// write for a single glob, and refusing it would be pedantry.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
 enum Strings {
     One(String),

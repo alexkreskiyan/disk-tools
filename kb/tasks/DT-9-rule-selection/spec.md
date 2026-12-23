@@ -24,11 +24,13 @@ earlier would hand their directories to a later, broader rule with another tier.
 - Without a path only the selected rules' roots are walked.
 - `--dup` selects among the duplicate rules; the clean rules go on pruning.
 - `--older-than` adds its own rule, which is always selected.
-- A name or tag no rule has is an error (exit 2), and so is a disabled rule by name: a typo in a
-  scheduled command must not look like a clean disk.
+- `--rule` runs a rule the file has switched off (`enabled: false`), once: a flag beats the file, and
+  "kept for the day the disk is full" is what such rules are for. `--tag` does not.
+- A name or tag no rule has is an error (exit 2), and so is a named rule that cannot apply on this
+  machine: a typo in a scheduled command must not look like a clean disk.
 
 ## Acceptance
 
-- `clean --rule X` removes exactly what `clean` would have removed under X.
+- `clean --rule X` removes exactly what `clean` would have removed under X, were X enabled.
 - `--explain` lists the selected rules.
 - Both flags complete on Tab from the config in force.

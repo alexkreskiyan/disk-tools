@@ -10,11 +10,14 @@
 //! An answer that cannot be had is an empty one, since there is nobody to tell.
 
 use crate::args::Args;
+use crate::config::{self, Config, Tags};
 use crate::env;
 use clap::CommandFactory;
 use clap_complete::engine::CompletionCandidate;
 use clap_complete::env::{CompleteEnv, Shells};
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
+use std::path::PathBuf;
 
 /// Says that a run is the stub asking. Not clap's default `COMPLETE`: any
 /// program may export that, and every `disk-tools` under it would print
@@ -57,6 +60,61 @@ pub fn to_set(typed: &OsStr) -> Vec<CompletionCandidate> {
 /// `version remove`: the one in use is refused, so it is not offered.
 pub fn to_remove(typed: &OsStr) -> Vec<CompletionCandidate> {
     starting(typed, installed(typed, false))
+}
+
+/// `--rule`: the rules of the config this line would read.
+pub fn rules() -> Vec<CompletionCandidate> {
+    let Some((config, dup)) = config_of_the_line() else {
+        return Vec::new();
+    };
+    let named = |name: &str, enabled: bool| {
+        CompletionCandidate::new(name).help((!enabled).then(|| "off in the file".into()))
+    };
+    if dup {
+        let rules = config.duplicate_rules.iter();
+        rules.map(|r| named(&r.name, r.enabled)).collect()
+    } else {
+        let rules = config.rules.iter();
+        rules.map(|r| named(&r.name, r.enabled)).collect()
+    }
+}
+
+/// `--tag`, each with the rules it selects.
+pub fn tags() -> Vec<CompletionCandidate> {
+    let Some((config, dup)) = config_of_the_line() else {
+        return Vec::new();
+    };
+    let tagged: &Tags = if dup {
+        &config.duplicate_tags
+    } else {
+        &config.rule_tags
+    };
+    let mut by_tag: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (rule, tags) in tagged {
+        for tag in tags {
+            by_tag.entry(tag).or_default().push(rule);
+        }
+    }
+    by_tag
+        .into_iter()
+        .map(|(tag, rules)| CompletionCandidate::new(tag).help(Some(rules.join(", ").into())))
+        .collect()
+}
+
+/// The config the command being typed would read, and whether it says `--dup`.
+///
+/// A candidate function is told the word being typed and nothing about the rest
+/// of the line. The stub passes the whole line as this process's arguments.
+fn config_of_the_line() -> Option<(Config, bool)> {
+    let line: Vec<_> = std::env::args_os().collect();
+    let named = line.iter().enumerate().find_map(|(at, word)| {
+        if word == "--config" {
+            return line.get(at + 1).map(PathBuf::from);
+        }
+        word.to_str()?.strip_prefix("--config=").map(PathBuf::from)
+    });
+    let config = config::load(named.as_deref(), &env::user_dirs(), env::xdg_config_home()).ok()?;
+    Some((config, line.iter().any(|word| word == "--dup")))
 }
 
 fn starting(typed: &OsStr, mut all: Vec<CompletionCandidate>) -> Vec<CompletionCandidate> {

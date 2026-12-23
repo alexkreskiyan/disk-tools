@@ -294,6 +294,9 @@ pub struct Rules {
     /// What was dropped at compile time, in the order it was dropped.
     dropped: Vec<Dropped>,
 
+    /// Which rules this run takes from, per rule. `None` is all of them.
+    taken: Option<Vec<bool>>,
+
     /// Each part's `requires`, compiled, positionally.
     ///
     /// Separate matchers rather than one [`GlobSet`], because these are `all`
@@ -433,6 +436,31 @@ impl Rules {
         Rules::new(builtin_rules(), dirs).expect("built-in globs are valid")
     }
 
+    /// Take only what these rules claim, by name.
+    ///
+    /// **The others go on claiming**, in the same order, and what they claim is
+    /// left alone. Dropping them instead would hand their directories to a later,
+    /// broader rule with another tier — so a run asked for less would remove
+    /// something the whole run does not.
+    pub fn only(mut self, names: &[String]) -> Self {
+        self.taken = Some(
+            self.rules
+                .iter()
+                .map(|rule| names.contains(&rule.name))
+                .collect(),
+        );
+        self
+    }
+
+    /// Is this run taking what the rule at this position claims?
+    pub fn takes(&self, rule: usize) -> bool {
+        self.taken.as_ref().is_none_or(|taken| taken[rule])
+    }
+
+    pub(crate) fn takes_part(&self, part: usize) -> bool {
+        self.takes(self.owner[part].0)
+    }
+
     pub fn get(&self, name: &str) -> Option<&Rule> {
         self.rules.iter().find(|rule| rule.name == name)
     }
@@ -486,7 +514,13 @@ impl Rules {
     /// The caller has to say so rather than report an empty plan, which would
     /// read as "nothing to clean".
     pub fn scan_roots(&self) -> Vec<PathBuf> {
-        let mut roots: Vec<&Path> = self.roots.iter().filter_map(Option::as_deref).collect();
+        let mut roots: Vec<&Path> = self
+            .roots
+            .iter()
+            .enumerate()
+            .filter(|(part, _)| self.takes_part(*part))
+            .filter_map(|(_, root)| root.as_deref())
+            .collect();
         // Sorted so a containing root always precedes what it contains, and so
         // the answer does not depend on the order rules were written in.
         roots.sort_unstable();
@@ -552,11 +586,15 @@ impl Rules {
     /// An unrooted rule applies everywhere, so its presence disables pruning
     /// outright.
     pub(crate) fn prunes(&self, dir: &Path) -> bool {
-        !self.roots.iter().any(|root| match root {
-            None => true,
-            // Either the directory is inside the rule's territory, or the rule's
-            // territory is somewhere below the directory and still to be reached.
-            Some(root) => is_within(dir, root) || is_within(root, dir),
+        !self.roots.iter().enumerate().any(|(part, root)| {
+            self.takes_part(part)
+                && match root {
+                    None => true,
+                    // Either the directory is inside the rule's territory, or the
+                    // rule's territory is somewhere below the directory and still
+                    // to be reached.
+                    Some(root) => is_within(dir, root) || is_within(root, dir),
+                }
         })
     }
 
