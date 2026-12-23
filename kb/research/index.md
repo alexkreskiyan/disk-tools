@@ -3,3 +3,4 @@
 # research
 
 - [2026.07/](2026.07/index.md) — 2 documents
+- [2026.12/](2026.12/index.md) — 1 document
