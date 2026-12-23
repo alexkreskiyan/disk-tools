@@ -105,6 +105,19 @@ Building requires Rust **1.88** or newer (edition 2024, pinned as `rust-version`
 workspace manifest and enforced by a CI job). 1.88 rather than something older
 because `ratatui` 0.30.2 needs it; before the browser the floor was 1.85.
 
+### Completion
+
+`disk-tools completions <SHELL>` prints what makes a shell complete the command on Tab. For zsh, in
+`~/.zshrc` after `compinit`:
+
+```bash
+eval "$(disk-tools completions zsh)"
+```
+
+`bash`, `fish`, `elvish` and `powershell` work the same way. What is printed only calls `disk-tools`
+back, so it needs no refreshing after an update. A Tab offers commands, flags, paths and the versions
+installed; it never uses the network.
+
 ## Usage
 
 ```

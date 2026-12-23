@@ -2161,3 +2161,87 @@ fn version_explains_without_acting_and_ignores_the_config() {
     );
     assert!(!home.path().join("root").exists());
 }
+
+// ---- completions -------------------------------------------------------------
+
+/// What a Tab offers after these words, the last one being typed. The question
+/// is put as the bash stub puts it. Where nothing is typed the flags follow the
+/// values; only the values are returned then.
+fn tab(home: &Path, words: &[&str]) -> Vec<String> {
+    let output = spawn(&["--", "disk-tools"], home)
+        .args(words)
+        .env("DISK_TOOLS_COMPLETE", "bash")
+        .env("_CLAP_COMPLETE_INDEX", words.len().to_string())
+        .env("_CLAP_IFS", "\n")
+        .env("DISK_TOOLS_ROOT", home.join("root"))
+        .output()
+        .expect("spawn disk-tools");
+    assert!(output.status.success(), "{words:?}: {output:?}");
+    assert!(output.stderr.is_empty(), "{words:?}: {output:?}");
+    let said = String::from_utf8(output.stdout).expect("utf8");
+    let flags = words.last().is_some_and(|word| word.starts_with('-'));
+    said.lines()
+        .filter(|line| flags || !line.starts_with('-'))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn a_tab_offers_commands_flags_and_paths() {
+    let home = tempfile::tempdir().expect("tempdir");
+
+    assert_eq!(tab(home.path(), &["prev"]), ["preview"]);
+    assert_eq!(tab(home.path(), &["clean", "--saf"]), ["--safe"]);
+    assert_eq!(tab(home.path(), &["clean", "--sort", "s"]), ["size"]);
+
+    let folder = home.path().join("photos");
+    std::fs::create_dir(&folder).expect("mkdir");
+    let typed = home.path().join("pho");
+    let offered = tab(home.path(), &["scan", typed.to_str().expect("utf8")]);
+    assert_eq!(offered.len(), 1, "{offered:?}");
+    assert!(offered[0].contains("photos"), "{offered:?}");
+}
+
+#[test]
+fn a_tab_offers_the_versions_installed() {
+    let set = ReleaseSet::new();
+    let home = roomy();
+    let version = env!("CARGO_PKG_VERSION");
+    let rc = format!("{version}-rc.1");
+    assert_eq!(tab(home.path(), &["version", "set", ""]), ["latest"]);
+
+    set.says(home.path(), &["version", "add", "latest", "--set"]);
+    set.says(home.path(), &["version", "add", &rc]);
+
+    assert_eq!(
+        tab(home.path(), &["version", "set", ""]),
+        [format!("v{version}"), format!("v{rc}"), "latest".into()]
+    );
+    // Typed without its `v`, it completes without it; the one in use cannot be
+    // removed and is not offered for it.
+    assert_eq!(
+        tab(home.path(), &["version", "remove", &version[..1]]),
+        [rc]
+    );
+    // Nothing published is asked about: the base here answers nothing.
+    assert_eq!(tab(home.path(), &["version", "add", ""]), ["latest"]);
+}
+
+/// The stub is read at every shell's start, so a broken config must not reach it.
+#[test]
+fn the_completion_stub_needs_no_config() {
+    let home = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir_all(home.path().join("config/disk-tools")).expect("mkdir");
+    std::fs::write(
+        home.path().join("config/disk-tools/config.yml"),
+        "clean-rules: 7",
+    )
+    .expect("write");
+
+    let output = spawn(&["completions", "zsh"], home.path())
+        .output()
+        .expect("spawn disk-tools");
+    assert!(output.status.success(), "{output:?}");
+    let stub = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(stub.contains("compdef"), "{stub}");
+}

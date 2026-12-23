@@ -5,6 +5,7 @@
 //! `--help` lists them, and consumed by the renderer (Task 7) and JSON output
 //! (Task 8).
 
+use crate::completions;
 use crate::config::Config;
 use crate::version::VersionAction;
 use clap::{Parser, Subcommand};
@@ -95,6 +96,20 @@ pub enum Command {
     Version {
         #[command(subcommand)]
         action: VersionAction,
+    },
+
+    /// Print what makes a shell complete `disk-tools` on Tab.
+    ///
+    /// Add it to the shell's startup file, for zsh after `compinit`:
+    ///
+    ///     eval "$(disk-tools completions zsh)"
+    ///
+    /// What is printed only calls the program back, so it stays right across
+    /// updates.
+    #[command(verbatim_doc_comment)]
+    Completions {
+        #[arg(value_name = "SHELL", value_parser = clap::builder::PossibleValuesParser::new(completions::shells()))]
+        shell: String,
     },
 }
 
@@ -522,6 +537,9 @@ pub enum Mode {
     /// This tool's own versions; nothing of the disk it measures.
     Version(VersionAction),
 
+    /// The lines that register completion with this shell.
+    Completions(String),
+
     /// Open the browser at this directory.
     Ui {
         root: PathBuf,
@@ -631,6 +649,7 @@ impl Args {
                 .ok_or(ResolveError::NoConfigPath),
 
             Command::Version { action } => Ok(Mode::Version(action)),
+            Command::Completions { shell } => Ok(Mode::Completions(shell)),
 
             // One function for both, so that "the two verbs take the same flags
             // and resolve them the same way" is a property of the code rather

@@ -11,6 +11,9 @@ path = "src/main.rs"
 [dependencies]
 disk-tools-core = { path = "../core", features = ["serde"] }
 clap = { version = "4.5", features = ["derive"] }
+# Tab completion answered by the program itself rather than by a generated script.
+# The engine is still behind an "unstable" feature: a minor release may move it.
+clap_complete = { version = "4.6", features = ["unstable-dynamic"] }
 terminal_size = "0.4"
 serde_json = "1"
 # The config file. `serde_yaml` was archived in 2024; this is the fork the YAML
