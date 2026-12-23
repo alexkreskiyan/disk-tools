@@ -237,6 +237,10 @@ Invariants worth keeping in mind:
   `names()` and `get()` that can never match, which is exactly the "my rule is
   not running" state the browser must be able to tell from "my rule does not
   cover this".
+- **`--rule` and `--tag` take a part of the whole plan** (`Rules::only`). The rules left out go on
+  claiming; `plan` drops what they claimed. Leaving them out at compile time would hand their
+  directories to a later, broader rule with another tier. Tags stay in `Config`: they decide nothing
+  about a path.
 - **For a clean rule the parts are matchers; for a duplicate rule they are a
   population.** Adding a part to the first adds candidates; adding one to the
   second can *create* groups that did not exist, because two populations can now

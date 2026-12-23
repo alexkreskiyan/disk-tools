@@ -309,6 +309,12 @@ pub fn plan(tree: &ScanTree, options: &CleanOptions) -> CleanPlan {
     let mut repos: HashMap<PathBuf, git::RepoState> = HashMap::new();
 
     for detection in detect(tree, &options.detect) {
+        // Before the refusals: a run asked for some of the rules has nothing to
+        // say about what the others would have been refused.
+        if !options.detect.rules.takes_part(detection.part) {
+            continue;
+        }
+
         // The **part** that matched decides the two narrowings below, and the
         // rule it belongs to decides the tier. Both are reached by the index
         // `detect` carried out, so there is no name lookup to come back empty

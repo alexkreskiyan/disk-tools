@@ -327,8 +327,19 @@ fn write_rules(title: &str, rules: &Rules, out: &mut String) {
         let _ = writeln!(out, "{title}: none in force.");
     } else {
         let _ = writeln!(out, "{title} in force, in precedence order:");
-        for rule in in_force {
-            let _ = writeln!(out, "  {} ({:?})", rule.name, rule.tier);
+        let selecting = (0..in_force.len()).any(|index| !rules.takes(index));
+        for (index, rule) in in_force.iter().enumerate() {
+            let _ = writeln!(
+                out,
+                "  {} ({:?}){}",
+                rule.name,
+                rule.tier,
+                match (selecting, rules.takes(index)) {
+                    (false, _) => "",
+                    (true, true) => "  <- taken in this run",
+                    (true, false) => "  claims, but is not taken from",
+                }
+            );
             for (index, part) in rule.parts.iter().enumerate() {
                 let _ = writeln!(
                     out,
