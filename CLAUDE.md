@@ -71,10 +71,15 @@ rather than as ad-hoc commands.
 | `just coverage-branch` | Nightly-only branch coverage; advisory, mirrored by a non-blocking CI job |
 | `just check` | `cargo check --workspace --all-targets` — CI runs it pinned to MSRV 1.88 |
 | `just run <ARGS>` | Run the CLI, e.g. `just run scan ~/Downloads --json` |
-| `just release` | Optimized host build → `target/release/disk-tools` |
+| `just build-release` | Optimized host build → `target/release/disk-tools` |
+| `just release::bump X.Y.Z` / `rc N` / `finish` / `tag` | A version's flow — see below |
+| `just release::test` | The flow's own tests, `install.ps1`'s too where there is a `pwsh` |
 | `just install-cli` | `cargo install --path cli`, then check that the installed copy is the one first on PATH |
 | `just bench-dup <dir>` | Read-only diagnostic: run the duplicate pipeline over a real tree and print the funnel and the biggest groups. `DT_DUP_MIN` sets the floor |
 | `just bench-fixtures <dir>` / `just bench <dir>` / `just bench-memory <path>` / `just bench-phases <path>` / `just bench-stat <dir>` | Benchmark harness — needs `hyperfine` + `diskus`; results recorded in `kb/benchmarks/` |
+
+**The forge is the studio's Forgejo** (`origin`); GitHub is a mirror. `.forgejo/workflows/ci.yml` gates
+pull requests on Linux and macOS; the mirror's `.github/workflows/ci.yml` adds Windows, after a merge.
 
 CI (`.github/workflows/ci.yml`) runs `just verify` + `just build` + `just smoke-trash`
 on Linux, macOS and Windows, plus a Linux job pinned to MSRV 1.88 running
@@ -82,14 +87,40 @@ on Linux, macOS and Windows, plus a Linux job pinned to MSRV 1.88 running
 recipes rather than duplicating cargo commands, so a new local check added there
 is automatically enforced in CI.
 
+## Working Through `ak`
+
+The repository is an agent-kit workspace: `.ak/profile.yml` declares the forge, the checkout and the kb.
+
+| Command | Description |
+|---------|-------------|
+| `ak kb task create <slug> --type … --title … --description …` | A task, `DT-<n>`, in `kb/tasks/` |
+| `ak kb create <space> <slug> --title … --description …` | A dated document in any other space, `uid` and `index.md` included |
+| `ak kb fix plan` | Everything wrong with the kb; must be clean before a commit that touches it |
+| `ak kb fix apply` | Regenerate the `index.md` files, which are never edited by hand |
+| `ak forge cr create --repo disk-tools --source … --target …` | A pull request, as `my-bot` |
+
+**A change goes into the open version's branch `release-vX.Y.Z`**, squashed; `main` takes that branch
+alone, fast-forward only. Until the first version is opened, changes go into `main`. If no version is
+open after that, ask the owner which to open. `bump`, `tag` and merging a version are the owner's. The
+tag makes CI build six targets and publish them: [Releasing](kb/guides/2026.12/2026.12.23-releasing.md).
+
 ## Project Structure
 
 ```
 disc-tools/
 ├── Cargo.toml          # workspace: members core, cli; edition 2024, MSRV 1.88
 ├── justfile            # single entry point for local tooling
+├── .ak/profile.yml     # agent-kit workspace: forge, checkout, kb spaces
+├── .forgejo/workflows/ # the studio's CI
+│   ├── ci.yml          # source, verify (ubuntu, macos), msrv
+│   ├── coverage.yml    # nightly branch coverage
+│   └── release.yml     # a `v*` tag: build every target, publish
 ├── .github/workflows/
-│   └── ci.yml          # verify matrix on ×3 OS + an MSRV-pinned check job
+│   └── ci.yml          # the mirror's: verify matrix on ×3 OS + an MSRV-pinned check job
+├── ci/                 # the release: release.sh (flow), package.sh, publish.sh, notes.py, tests
+│   └── release/        # the build image: zig, cargo-zigbuild, stubs of the macOS libraries
+├── install.sh / install.ps1  # what a release is installed with
+├── just/release.justfile     # `just release::*`
 ├── core/               # disk-tools-core (lib) — the engine
 │   ├── Cargo.toml      # rayon; serde + trash (optional); windows-sys on Windows
 │   └── src/
@@ -418,7 +449,7 @@ kb/<folder>/<YYYY.MM>/<YYYY.MM.DD>-<slug>.md
 | Folder | Purpose | Latest snapshot |
 |--------|---------|-----------------|
 | `kb/architecture/` | System design, key patterns | `2026.08/2026.08.02` |
-| `kb/guides/` | Developer-facing how-tos | `2026.07/2026.07.25` |
+| `kb/guides/` | Developer-facing how-tos | `2026.12/2026.12.23` |
 | `kb/benchmarks/` | Recorded performance/memory measurements | `2026.08/2026.08.01` |
 | `kb/concepts/` | Concept documents (`/write-concept`) | `2026.07` |
 | `kb/specs/` | Feature specs (`/write-spec`) | `2026.07/2026.07.30` |
@@ -427,7 +458,12 @@ kb/<folder>/<YYYY.MM>/<YYYY.MM.DD>-<slug>.md
 | `kb/plans/` | Execution plans (`/brainstorm`) | `2026.07/2026.07.25` |
 | `kb/handoffs/` | Task handoffs (`/implement-task`) | `2026.07/2026.07.27` |
 
-Files are always written under a `<YYYY.MM>/` folder — never directly under `kb/<folder>/`. Filenames begin with `<YYYY.MM.DD>-` and never include the folder name.
+Files are always written under a `<YYYY.MM>/` folder — never directly under `kb/<folder>/`. Filenames begin with `<YYYY.MM.DD>-` and never include the folder name. `ak kb create` does both.
+
+`kb/tasks/<KEY>-<slug>/` is the exception: the tracker, where a new spec, plan or handoff lives beside
+its task. `kb/specs/`, `kb/plans/` and `kb/handoffs/` are the record up to v0.7. Frontmatter is `uid`,
+`title`, `description` and `created` — any other key fails `ak kb fix plan` — and the `#` heading
+repeats `title`.
 
 ## Documentation
 
@@ -441,7 +477,8 @@ Files are always written under a `<YYYY.MM>/` folder — never directly under `k
 - [Overview](kb/architecture/2026.07/2026.07.25-overview.md) — the three-phase pipeline, data model, invariants, platform splits
 - [Rust crate structure](kb/architecture/2026.07/2026.07.25-rust-crates.md) — workspace, feature flags, unsafe policy
 
-**Guides** (snapshots from `kb/guides/2026.07/`)
+**Guides** (snapshots from `kb/guides/`)
+- [Releasing](kb/guides/2026.12/2026.12.23-releasing.md) — the version flow, what CI does with a tag, the macOS stubs
 - [Development](kb/guides/2026.07/2026.07.25-development.md) — workflow, justfile recipes, CI, benchmark harness
 - [Testing](kb/guides/2026.07/2026.07.25-testing.md) — test layout, platform gating, fixture patterns
 

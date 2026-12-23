@@ -8,6 +8,12 @@
 .env
 .direnv/
 
+# ak's machine-local state; the profile beside it is committed
+/.ak/cache/
+/.ak/ledger/
+/.ak/run/
+/.ak/worktrees/
+
 # artifacts
 /chat/*.txt
 /logs/*.log
