@@ -31,6 +31,10 @@ pub fn explain(mode: &Mode, config: Option<&Path>, verbose: bool) -> String {
         };
     }
 
+    if let Mode::Completions(shell) = mode {
+        return format!("Would print the lines that make {shell} complete `disk-tools` on Tab.\n");
+    }
+
     match config {
         Some(path) => {
             let _ = writeln!(out, "Configuration: {}", path.display());
@@ -72,7 +76,7 @@ pub fn explain(mode: &Mode, config: Option<&Path>, verbose: bool) -> String {
                 let _ = writeln!(out, "It refuses an existing file without -f.");
             }
         }
-        Mode::Version(_) => {}
+        Mode::Version(_) | Mode::Completions(_) => {}
     }
 
     out

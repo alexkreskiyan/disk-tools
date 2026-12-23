@@ -5,6 +5,7 @@
 //! summary go to stderr, keeping stdout clean for pipes.
 
 mod args;
+mod completions;
 mod config;
 mod env;
 mod explain;
@@ -29,6 +30,9 @@ use std::process::ExitCode;
 use std::time::{Duration, SystemTime};
 
 fn main() -> ExitCode {
+    // Before anything can print: the shell reads all of stdout as candidates.
+    completions::answer_if_asked();
+
     let args = Args::parse();
     let verbose = args.verbose;
     let explaining = args.explain;
@@ -52,10 +56,13 @@ fn main() -> ExitCode {
     // absence of exactly the file it was asked to create.
     //
     // And for `version`, which no rule concerns: a config only a newer version
-    // understands must not stop the update to it.
+    // understands must not stop the update to it. Nor for `completions`, run
+    // from a shell's startup, where a broken config would break every terminal.
     let config = if matches!(
         args.command,
-        args::Command::Config { .. } | args::Command::Version { .. }
+        args::Command::Config { .. }
+            | args::Command::Version { .. }
+            | args::Command::Completions { .. }
     ) {
         config::Config::default()
     } else {
@@ -106,6 +113,10 @@ fn main() -> ExitCode {
         Mode::Clean(cleanup) => run_clean(*cleanup, verbose),
         Mode::ConfigInit { target, force } => run_config_init(&target, force),
         Mode::Version(action) => run_version(&action),
+        Mode::Completions(shell) => match write_report(&completions::registration(&shell)) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        },
         Mode::Ui {
             root,
             rules,

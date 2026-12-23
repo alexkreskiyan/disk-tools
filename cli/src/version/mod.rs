@@ -18,7 +18,9 @@ pub use home::Home;
 pub use name::{Release, Wanted};
 pub use source::Source;
 
+use crate::completions;
 use clap::Subcommand;
+use clap_complete::engine::ArgValueCompleter;
 use std::fmt::Write;
 
 #[derive(Subcommand, Debug, Clone, PartialEq)]
@@ -39,7 +41,7 @@ pub enum VersionAction {
     /// update is `disk-tools version add latest --set`.
     Add {
         /// A published version, `0.8.0` or `0.8.0-rc.1`, or `latest`.
-        #[arg(value_name = "VERSION")]
+        #[arg(value_name = "VERSION", add = ArgValueCompleter::new(completions::to_add))]
         name: Wanted,
 
         /// Put it in use too.
@@ -50,13 +52,13 @@ pub enum VersionAction {
     /// Put an installed version in use. An older one is a rollback.
     Set {
         /// An installed version, or `latest`: the highest release installed.
-        #[arg(value_name = "VERSION")]
+        #[arg(value_name = "VERSION", add = ArgValueCompleter::new(completions::to_set))]
         name: Wanted,
     },
 
     /// Delete an installed version. The one in use is refused.
     Remove {
-        #[arg(value_name = "VERSION")]
+        #[arg(value_name = "VERSION", add = ArgValueCompleter::new(completions::to_remove))]
         name: Release,
     },
 }

@@ -146,6 +146,7 @@ disc-tools/
 │   │   ├── main.rs     # verb dispatch (scan | preview | clean | ui | config | version); spinner to stderr
 │   │   ├── explain.rs  # --explain: what would happen, and where each value came from
 │   │   ├── args.rs     # clap derive; parse_size, parse_duration; Mode
+│   │   ├── completions.rs  # Tab: the shell stub, and the values it offers. Reads the disk, never the network
 │   │   ├── version/    # `disk-tools version`: name.rs (what may become a path), home.rs
 │   │   │               #   (versions/ and the `current` link), source.rs (the release set)
 │   │   ├── config/     # locate/parse/validate the YAML file; `config init`
