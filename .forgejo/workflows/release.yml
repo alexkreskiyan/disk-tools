@@ -1,0 +1,72 @@
+# A version's release, built from its tag: `just release::tag` (the owner) pushes `vX.Y.Z`, a rehearsal
+# `vX.Y.Z-rc.N` may be pushed by my-bot (`just release::rc N`).
+#
+# One job, once per tag, in the release image (ci/release/):
+# - ci/package.sh: every target through cargo zigbuild, archives, SHA256SUMS, notes, installers;
+# - ci/publish.sh: into the studio's Artifact Keeper, set generic-releases-disk-tools, index.json last.
+# The organisation's secrets: PACKAGES_TOKEN writes the set, REGISTRY_* the registry.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+env:
+  REGISTRY: registry.kreskiyan.com
+  IMAGE_REPOSITORY: tools/disk-tools/release
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: never
+  # The runner's 16 CPU are shared by every CI job of the studio.
+  CARGO_BUILD_JOBS: "8"
+
+jobs:
+  image:
+    runs-on: docker
+    timeout-minutes: 45
+    container:
+      image: docker.io/library/node:22-bookworm
+    outputs:
+      image: ${{ steps.image.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: tag
+        run: |
+          # The image is its directory: the Dockerfile and the macOS SDK stubs.
+          echo "tag=$(find ci/release -type f | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      # The studio's shared blocks: built on the studio's BuildKit only when the tag is missing.
+      - uses: https://git.kreskiyan.com/studio/ci/actions/registry-login@v1
+        with:
+          username: ${{ secrets.REGISTRY_USER }}
+          password: ${{ secrets.REGISTRY_PASSWORD }}
+      - id: image
+        uses: https://git.kreskiyan.com/studio/ci/actions/image@v1
+        with:
+          image: ${{ env.IMAGE_REPOSITORY }}
+          tag: ${{ steps.tag.outputs.tag }}
+          context: ci/release
+          packages-token: ${{ secrets.PACKAGES_TOKEN }}
+
+  release:
+    needs: image
+    runs-on: docker
+    timeout-minutes: 60
+    container:
+      image: ${{ needs.image.outputs.image }}
+      credentials:
+        username: ${{ secrets.REGISTRY_USER }}
+        password: ${{ secrets.REGISTRY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            /usr/local/cargo/registry/index
+            /usr/local/cargo/registry/cache
+          key: cargo-release-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-release-
+      - name: package
+        run: ci/package.sh "$GITHUB_REF_NAME"
+      - name: publish
+        env:
+          PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
+        run: ci/publish.sh "$GITHUB_REF_NAME"

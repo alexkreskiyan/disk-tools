@@ -24,8 +24,56 @@ env:
   # The cluster runner's 16 CPU are shared by every job of the studio; nproc says 32.
   CARGO_BUILD_JOBS: "8"
   JUST_VERSION: 1.46.0
+  JQ_VERSION: 1.8.1
 
 jobs:
+  # The release flow: its own tests (a throwaway repository, a stand-in for the release set), and — on a
+  # pull request — that `main` takes a version's branch and nothing else (ci/release.sh, `source`; any
+  # branch until the first version is opened).
+  source:
+    name: source
+    runs-on: ubuntu-latest
+    container:
+      image: registry.kreskiyan.com/docker.io/library/rust:1-bookworm
+      credentials:
+        username: ${{ secrets.REGISTRY_USER }}
+        password: ${{ secrets.REGISTRY_PASSWORD }}
+    steps:
+      - name: code
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q .
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c http.extraHeader="Authorization: Basic $auth" fetch -q --depth 1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+      - name: tools
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /usr/local/bin/jq "https://github.com/jqlang/jq/releases/download/jq-$JQ_VERSION/jq-linux-amd64"
+          chmod +x /usr/local/bin/jq
+          curl -fsSL "https://github.com/casey/just/releases/download/$JUST_VERSION/just-$JUST_VERSION-x86_64-unknown-linux-musl.tar.gz" \
+            | tar -xz -C /usr/local/bin just
+          jq --version; just --version; python3 --version
+      # A fork's branch may be called release-v* too: only this repository's count.
+      - name: main takes a version's branch
+        if: github.event_name == 'pull_request'
+        env:
+          TOKEN: ${{ github.token }}
+          BASE: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          set -euo pipefail
+          [ "$HEAD_REPO" = "$GITHUB_REPOSITORY" ] || HEAD_REF="$HEAD_REPO:$HEAD_REF"
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git config http.extraHeader "Authorization: Basic $auth"
+          REMOTE="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" ci/release.sh source "$BASE" "$HEAD_REF"
+          git config --unset http.extraHeader
+      - name: just release::test
+        run: just release::test
+
   verify:
     name: verify (ubuntu)
     runs-on: ubuntu-latest

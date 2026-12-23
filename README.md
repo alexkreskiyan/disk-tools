@@ -46,6 +46,23 @@ Cross-platform: macOS, Linux, Windows.
 
 ## Install
 
+A released binary, for macOS, Linux and Windows on arm64 and amd64. Releases are published on a
+private network; from outside it, build from source.
+
+```bash
+R=https://packages.kreskiyan.com/api/v1/repositories/generic-releases-disk-tools/download
+curl -fsSL $R/install.sh | sh                  # the latest, into ~/.local/bin
+curl -fsSL $R/install.sh | sh -s v0.8.0        # that one; an older one is a rollback
+```
+
+```powershell
+$R = 'https://packages.kreskiyan.com/api/v1/repositories/generic-releases-disk-tools/download'
+irm "$R/install.ps1" -OutFile install.ps1; .\install.ps1    # into %LOCALAPPDATA%\Programs\disk-tools
+```
+
+`DISK_TOOLS_BIN` moves where the program goes. The archive is checked against the release's
+`SHA256SUMS`, and the installer says so when an older copy comes first on `PATH`.
+
 From a checkout:
 
 ```bash
@@ -60,13 +77,10 @@ Or build without installing:
 
 ```bash
 just build                      # → target/debug/disk-tools
-just release                    # → target/release/disk-tools
+just build-release              # → target/release/disk-tools
 ```
 
-There are no published binaries yet — see the concept's *Distribution — deferred*
-for what packaging will involve.
-
-Requires Rust **1.88** or newer (edition 2024, pinned as `rust-version` in the
+Building requires Rust **1.88** or newer (edition 2024, pinned as `rust-version` in the
 workspace manifest and enforced by a CI job). 1.88 rather than something older
 because `ratatui` 0.30.2 needs it; before the browser the floor was 1.85.
 
@@ -1082,7 +1096,8 @@ rather than as ad-hoc commands.
 | `just` | List all recipes |
 | `just build` | `cargo build --workspace` |
 | `just run <ARGS>` | `cargo run -p disk-tools -- <ARGS>` |
-| `just release` | Optimized build for this machine (`target/release/disk-tools`) |
+| `just build-release` | Optimized build for this machine (`target/release/disk-tools`) |
+| `just release::…` | A version: `bump`, `rc`, `finish`, `tag` — see [Releasing](kb/guides/2026.12/2026.12.23-releasing.md) |
 | `just test` | `cargo test --workspace` |
 | `just fmt` / `just fmt-check` | `cargo fmt --all` / `--check` |
 | `just lint` | Clippy, warnings as errors |

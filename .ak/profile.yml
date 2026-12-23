@@ -1,0 +1,79 @@
+# agent-kit workspace profile. Committed: names of environment variables, never their values, and
+# no absolute path.
+version: 1
+
+integrations:
+  # The studio's Forgejo: pull requests as `my-bot` (the `tools` organisation has no bot of its own),
+  # and its Actions. The token is laid into ~/.runenv by the studio's `just state::patch-dotfiles`.
+  #
+  # Until the first version is opened a pull request is squashed into `main`; from then on into
+  # `release-vX.Y.Z`, and the version into `main` fast-forward only. `just release::bump` rewrites the
+  # `main: squash` line below (ci/release.sh, `switch_profile`).
+  forgejo:
+    plugin: forgejo
+    serves:
+      - forge
+      - ci
+    host: git.kreskiyan.com
+    auth:
+      kind: bearer
+      token:
+        env: MY_FORGEJO_TOKEN
+    me: my-bot
+    merge_method:
+      main: squash
+    draft_prefix: "WIP:"
+
+  git:
+    plugin: git
+    serves:
+      - vcs
+    repositories:
+      disk-tools:
+        root: .
+        project: tools/disk-tools
+        default_branch: main
+
+workflow:
+  cr:
+    link_to_task: false
+  worktrees: available
+
+kb:
+  prefix: DT
+  storage:
+    plugin: kb-local
+  # Every space but `tasks` is dated: a document says what was true on its day, and a newer snapshot
+  # replaces it. Specs, plans and handoffs are the record up to v0.7; what is new belongs to its task,
+  # `kb/tasks/<KEY>/`.
+  spaces:
+    architecture:
+      kind: event
+      scope: root
+    benchmarks:
+      kind: event
+      scope: root
+    brainstorms:
+      kind: event
+      scope: root
+    concepts:
+      kind: event
+      scope: root
+    guides:
+      kind: event
+      scope: root
+    handoffs:
+      kind: event
+      scope: root
+    plans:
+      kind: event
+      scope: root
+    research:
+      kind: event
+      scope: root
+    specs:
+      kind: event
+      scope: root
+    tasks:
+      kind: stateful
+      scope: root
