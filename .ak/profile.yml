@@ -21,7 +21,12 @@ integrations:
         env: MY_FORGEJO_TOKEN
     me: my-bot
     merge_method:
-      main: squash
+      main: fast-forward-only
+      release-v*: squash
+    # main takes a version's branch and nothing else.
+    sources:
+      main:
+        - release-v*
     draft_prefix: "WIP:"
 
   git:
