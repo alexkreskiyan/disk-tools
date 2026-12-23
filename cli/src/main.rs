@@ -10,6 +10,7 @@ mod env;
 mod explain;
 mod render;
 mod ui;
+mod version;
 
 use args::{Args, Cleanup, Environment, Intent, Mode, Report, validate_root};
 use clap::Parser;
@@ -49,7 +50,13 @@ fn main() -> ExitCode {
     // Skipped for the `config` verb, which writes the file rather than obeying
     // it. Reading first would make `--config <new path> config init` fail on the
     // absence of exactly the file it was asked to create.
-    let config = if matches!(args.command, args::Command::Config { .. }) {
+    //
+    // And for `version`, which no rule concerns: a config only a newer version
+    // understands must not stop the update to it.
+    let config = if matches!(
+        args.command,
+        args::Command::Config { .. } | args::Command::Version { .. }
+    ) {
         config::Config::default()
     } else {
         match config::load(args.config.as_deref(), &user_dirs, xdg) {
@@ -98,6 +105,7 @@ fn main() -> ExitCode {
         } => run_scan(options, number, json, verbose),
         Mode::Clean(cleanup) => run_clean(*cleanup, verbose),
         Mode::ConfigInit { target, force } => run_config_init(&target, force),
+        Mode::Version(action) => run_version(&action),
         Mode::Ui {
             root,
             rules,
@@ -119,6 +127,25 @@ fn run_config_init(target: &std::path::Path, force: bool) -> ExitCode {
         }
         Err(err) => {
             eprintln!("disk-tools: config: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_version(action: &version::VersionAction) -> ExitCode {
+    let Some(home) = env::version_home() else {
+        eprintln!(
+            "disk-tools: version: no home directory in this environment; set DISK_TOOLS_ROOT"
+        );
+        return ExitCode::from(2);
+    };
+    match version::run(action, &home, &env::release_source()) {
+        Ok(said) => match write_report(&said) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        },
+        Err(err) => {
+            eprintln!("disk-tools: version: {err}");
             ExitCode::FAILURE
         }
     }

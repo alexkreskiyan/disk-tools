@@ -1973,3 +1973,185 @@ fn explain_still_refuses_a_config_it_cannot_read() {
     let stderr = String::from_utf8(output.stderr).expect("utf-8");
     assert!(stderr.contains("`parts` is required"), "{stderr}");
 }
+
+// ---- version ---------------------------------------------------------------
+
+/// A copy of the release set on disk, read through a `file://` base: the same
+/// layout `ci/publish.sh` leaves, with this very binary as the program.
+struct ReleaseSet {
+    dir: tempfile::TempDir,
+}
+
+const TARGET: &str = if cfg!(windows) {
+    "x86_64-pc-windows-gnu"
+} else {
+    "x86_64-unknown-linux-gnu"
+};
+
+impl ReleaseSet {
+    /// Publishes a rehearsal and the release of the version being built.
+    fn new() -> Self {
+        let set = Self { dir: isolated() };
+        let version = env!("CARGO_PKG_VERSION");
+        let rc = format!("{version}-rc.1");
+        set.publish(version);
+        set.publish(&rc);
+        std::fs::write(
+            set.dir.path().join("index.json"),
+            format!(
+                r#"{{"latest":"{version}","releases":[{{"version":"{version}"}}],
+                    "prereleases":[{{"version":"{rc}"}}]}}"#
+            ),
+        )
+        .expect("write the index");
+        set
+    }
+
+    fn archive(&self, version: &str) -> std::path::PathBuf {
+        let extension = if cfg!(windows) { "zip" } else { "tar.gz" };
+        self.dir
+            .path()
+            .join(format!("disk-tools/v{version}"))
+            .join(format!("disk-tools-v{version}-{TARGET}.{extension}"))
+    }
+
+    fn publish(&self, version: &str) {
+        let archive = self.archive(version);
+        let folder = archive.parent().expect("a folder");
+        std::fs::create_dir_all(folder).expect("mkdir");
+        let program = Path::new(env!("CARGO_BIN_EXE_disk-tools"));
+        let tar = match std::env::var_os("SystemRoot").filter(|_| cfg!(windows)) {
+            Some(root) => Path::new(&root).join("System32").join("tar.exe"),
+            None => "tar".into(),
+        };
+        // `-a` picks the format by the name; only Windows' tar writes a zip.
+        let packed = Command::new(tar)
+            .args(if cfg!(windows) {
+                ["-a", "-cf"]
+            } else {
+                ["-z", "-cf"]
+            })
+            .arg(&archive)
+            .arg("-C")
+            .arg(program.parent().expect("a parent"))
+            .arg(program.file_name().expect("a name"))
+            .status()
+            .expect("run tar");
+        assert!(packed.success());
+        let sum = sha256(&archive);
+        let name = archive.file_name().expect("a name").to_str().expect("utf8");
+        std::fs::write(folder.join("SHA256SUMS"), format!("{sum}  {name}\n")).expect("write");
+    }
+
+    fn run(&self, home: &Path, args: &[&str]) -> std::process::Output {
+        let slashed = self.dir.path().to_str().expect("utf8").replace('\\', "/");
+        let base = format!("file:///{}", slashed.trim_start_matches('/'));
+        spawn(args, home)
+            .env("DISK_TOOLS_ROOT", home.join("root"))
+            .env("DISK_TOOLS_RELEASES", base)
+            .env("DISK_TOOLS_TARGET", TARGET)
+            .output()
+            .expect("spawn disk-tools")
+    }
+
+    fn says(&self, home: &Path, args: &[&str]) -> String {
+        let output = self.run(home, args);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8(output.stdout).expect("utf8")
+    }
+}
+
+fn sha256(path: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(std::fs::read(path).expect("read")))
+}
+
+#[test]
+fn a_published_version_is_installed_put_in_use_and_removed() {
+    let set = ReleaseSet::new();
+    let home = isolated();
+    let version = env!("CARGO_PKG_VERSION");
+    let rc = format!("{version}-rc.1");
+
+    // A rehearsal by its name; without --set nothing is in use yet.
+    let said = set.says(home.path(), &["version", "add", &rc]);
+    assert!(said.contains(&format!("version set v{rc}")), "{said}");
+    let listed = set.says(home.path(), &["version", "list", "--available"]);
+    assert_eq!(
+        listed
+            .lines()
+            .map(|line| line.split_whitespace().collect::<Vec<_>>())
+            .collect::<Vec<_>>(),
+        [
+            vec![format!("v{version}").as_str(), "available"],
+            vec![format!("v{rc}").as_str(), "installed"],
+        ]
+    );
+
+    // The one-line update, then the program reached through the link.
+    set.says(home.path(), &["version", "add", "latest", "--set"]);
+    let program = home.path().join("root/current").join(
+        Path::new(env!("CARGO_BIN_EXE_disk-tools"))
+            .file_name()
+            .expect("a name"),
+    );
+    let got = Command::new(&program)
+        .args(["version", "get"])
+        .env("DISK_TOOLS_ROOT", home.path().join("root"))
+        .output()
+        .expect("run the installed program");
+    let got = String::from_utf8_lossy(&got.stdout).into_owned();
+    assert!(got.contains(&format!("installed as v{version}\n")), "{got}");
+
+    let again = set.says(home.path(), &["version", "add", "latest"]);
+    assert!(again.contains("installed already"), "{again}");
+
+    let refused = set.run(home.path(), &["version", "remove", version]);
+    assert_eq!(refused.status.code(), Some(1), "the one in use stays");
+    set.says(home.path(), &["version", "remove", &rc]);
+    let listed = set.says(home.path(), &["version", "list"]);
+    assert_eq!(listed.lines().count(), 1, "{listed}");
+    assert!(listed.contains("in use"), "{listed}");
+}
+
+#[test]
+fn a_damaged_download_installs_nothing() {
+    let set = ReleaseSet::new();
+    let home = isolated();
+    std::fs::write(set.archive(env!("CARGO_PKG_VERSION")), "damaged").expect("write");
+
+    let output = set.run(home.path(), &["version", "add", "latest", "--set"]);
+
+    assert_eq!(output.status.code(), Some(1));
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("SHA-256"), "{said}");
+    assert!(!home.path().join("root/current").exists());
+    assert!(
+        set.says(home.path(), &["version", "list"])
+            .contains("no version")
+    );
+}
+
+/// Explaining an update must not perform it, and a config this version cannot
+/// read must not stand between the user and a version that can.
+#[test]
+fn version_explains_without_acting_and_ignores_the_config() {
+    let set = ReleaseSet::new();
+    let home = isolated();
+    std::fs::create_dir_all(home.path().join("config/disk-tools")).expect("mkdir");
+    std::fs::write(
+        home.path().join("config/disk-tools/config.yml"),
+        "clean-rules: 7",
+    )
+    .expect("write");
+
+    let said = set.says(
+        home.path(),
+        &["--explain", "version", "add", "latest", "--set"],
+    );
+    assert!(
+        said.contains("Would download") && said.contains("in use"),
+        "{said}"
+    );
+    assert!(!home.path().join("root").exists());
+}

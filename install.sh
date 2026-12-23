@@ -8,11 +8,16 @@
 # studio's network: `index.json` names `latest`, `disk-tools/v<version>/` holds an archive per
 # target and `SHA256SUMS`. `SHA256SUMS` guards against a damaged download, not a substituted one.
 #
-# DISK_TOOLS_BIN moves where the program goes (default ~/.local/bin), DISK_TOOLS_RELEASES the base
-# read from, DISK_TOOLS_TARGET the target (default this machine's). On Windows, install.ps1.
+# The layout is `disk-tools version`'s: <root>/versions/v<version>/ holds the program, <root>/current
+# points at the version in use, and <bin>/disk-tools at the program there.
+#
+# DISK_TOOLS_ROOT moves the root (default ~/.local/share/disk-tools; `disk-tools version` reads it
+# too), DISK_TOOLS_BIN the link (default ~/.local/bin), DISK_TOOLS_RELEASES the base read from,
+# DISK_TOOLS_TARGET the target (default this machine's). On Windows, install.ps1.
 set -eu
 
 base="${DISK_TOOLS_RELEASES:-https://packages.kreskiyan.com/api/v1/repositories/generic-releases-disk-tools/download/}"
+root="${DISK_TOOLS_ROOT:-$HOME/.local/share/disk-tools}"
 bin="${DISK_TOOLS_BIN:-$HOME/.local/bin}"
 
 die() {
@@ -93,13 +98,18 @@ want="$(awk -v f="$archive" '$2 == f { print $1 }' "$work/SHA256SUMS")"
 fetch "disk-tools/$tag/$archive" "$work/$archive" || die "could not download $archive"
 [ "$(sha256 "$work/$archive")" = "$want" ] || die "$archive does not match its SHA-256 in SHA256SUMS: a damaged download"
 
-mkdir -p "$work/unpacked" "$bin"
-tar -xzf "$work/$archive" -C "$work/unpacked"
-# Beside the old one, then moved over it: a running program keeps its file.
-cp "$work/unpacked/disk-tools" "$bin/.disk-tools.new"
-chmod +x "$bin/.disk-tools.new"
-mv -f "$bin/.disk-tools.new" "$bin/disk-tools"
-echo "installed disk-tools $tag ($t) into $bin"
+# Unpacked beside the others and moved in whole, so a failed run leaves the last install as it was.
+stage="$root/versions/.$tag.$$"
+mkdir -p "$stage" "$bin"
+trap 'rm -r -f "$work" "$stage"' EXIT
+tar -xzf "$work/$archive" -C "$stage" disk-tools
+"$stage/disk-tools" --version >/dev/null || die "the program of $tag does not run on this machine"
+rm -r -f "$root/versions/$tag"
+mv "$stage" "$root/versions/$tag"
+ln -sfn "versions/$tag" "$root/current"
+ln -sfn "$root/current/disk-tools" "$bin/disk-tools"
+echo "installed disk-tools $tag ($t) into $root"
+echo "to update: disk-tools version add latest --set"
 case ":$PATH:" in
     *":$bin:"*)
         # An older copy earlier on PATH (`just install-cli` puts one in ~/.cargo/bin) would be the

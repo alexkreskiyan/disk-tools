@@ -22,6 +22,9 @@ serde = { version = "1", features = ["derive"] }
 # path without a second description of the schema that could drift from the
 # first.
 serde_ignored = "0.1"
+# A downloaded release held to its SHA256SUMS (`version add`). Pure Rust, and in the
+# tree already.
+sha2 = "0.10"
 indicatif = "0.17"
 # The TUI. Sets the workspace MSRV: 0.30 needs 1.86, 0.30.2 needs 1.88.
 ratatui = "0.30.2"

@@ -51,17 +51,38 @@ private network; from outside it, build from source.
 
 ```bash
 R=https://packages.kreskiyan.com/api/v1/repositories/generic-releases-disk-tools/download
-curl -fsSL $R/install.sh | sh                  # the latest, into ~/.local/bin
+curl -fsSL $R/install.sh | sh                  # the latest; ~/.local/bin/disk-tools
 curl -fsSL $R/install.sh | sh -s v0.8.0        # that one; an older one is a rollback
 ```
 
 ```powershell
 $R = 'https://packages.kreskiyan.com/api/v1/repositories/generic-releases-disk-tools/download'
-irm "$R/install.ps1" -OutFile install.ps1; .\install.ps1    # into %LOCALAPPDATA%\Programs\disk-tools
+irm "$R/install.ps1" -OutFile install.ps1; .\install.ps1    # %LOCALAPPDATA%\Programs\disk-tools
 ```
 
-`DISK_TOOLS_BIN` moves where the program goes. The archive is checked against the release's
-`SHA256SUMS`, and the installer says so when an older copy comes first on `PATH`.
+The archive is checked against the release's `SHA256SUMS`, and the installer says so when an older
+copy comes first on `PATH`.
+
+### Updating
+
+```bash
+disk-tools version add latest --set    # download, check, install, put in use
+disk-tools version set 0.8.0           # go back to one still installed
+```
+
+| Command | What it does |
+|---|---|
+| `version get` | The version running, and where it runs from |
+| `version list [--available]` | What is installed, the one in use marked; and what is published |
+| `version add <VERSION\|latest> [--set]` | Download a version and install it beside the others |
+| `version set <VERSION\|latest>` | Put an installed version in use |
+| `version remove <VERSION>` | Delete one — **not to the trash**. The one in use is refused |
+
+Versions live side by side in `~/.local/share/disk-tools/versions/` (on Windows,
+`%LOCALAPPDATA%\Programs\disk-tools\versions\`), and `current` beside them links to the one in use.
+`DISK_TOOLS_ROOT` moves that directory, for the installers too. Downloads go through the system's
+`curl` and `tar`. Nothing else in the tool uses the network, and nothing looks for updates by itself.
+A copy built with `just install-cli` is not touched by any of this.
 
 From a checkout:
 
