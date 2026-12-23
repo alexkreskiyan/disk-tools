@@ -1988,10 +1988,16 @@ const TARGET: &str = if cfg!(windows) {
     "x86_64-unknown-linux-gnu"
 };
 
+/// `isolated`, beside the build instead of in `TMPDIR`: these tests copy the
+/// debug binary several times over, and CI's `TMPDIR` is a 64 MiB tmpfs.
+fn roomy() -> tempfile::TempDir {
+    tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir")
+}
+
 impl ReleaseSet {
     /// Publishes a rehearsal and the release of the version being built.
     fn new() -> Self {
-        let set = Self { dir: isolated() };
+        let set = Self { dir: roomy() };
         let version = env!("CARGO_PKG_VERSION");
         let rc = format!("{version}-rc.1");
         set.publish(version);
@@ -2069,7 +2075,7 @@ fn sha256(path: &Path) -> String {
 #[test]
 fn a_published_version_is_installed_put_in_use_and_removed() {
     let set = ReleaseSet::new();
-    let home = isolated();
+    let home = roomy();
     let version = env!("CARGO_PKG_VERSION");
     let rc = format!("{version}-rc.1");
 
@@ -2117,7 +2123,7 @@ fn a_published_version_is_installed_put_in_use_and_removed() {
 #[test]
 fn a_damaged_download_installs_nothing() {
     let set = ReleaseSet::new();
-    let home = isolated();
+    let home = roomy();
     std::fs::write(set.archive(env!("CARGO_PKG_VERSION")), "damaged").expect("write");
 
     let output = set.run(home.path(), &["version", "add", "latest", "--set"]);
@@ -2137,7 +2143,7 @@ fn a_damaged_download_installs_nothing() {
 #[test]
 fn version_explains_without_acting_and_ignores_the_config() {
     let set = ReleaseSet::new();
-    let home = isolated();
+    let home = roomy();
     std::fs::create_dir_all(home.path().join("config/disk-tools")).expect("mkdir");
     std::fs::write(
         home.path().join("config/disk-tools/config.yml"),
