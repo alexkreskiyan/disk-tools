@@ -78,6 +78,10 @@ fn main() -> ExitCode {
         eprintln!("disk-tools: config: unknown key `{warning}` (ignored)");
     }
 
+    for caution in &config.cautions {
+        eprintln!("disk-tools: config: {caution}");
+    }
+
     let mode = match args.resolve(Environment {
         now: SystemTime::now(),
         user_dirs,

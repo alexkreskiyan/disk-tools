@@ -222,6 +222,9 @@ pub struct Config {
     pub clean: CleanSettings,
     pub duplicates: DuplicateSettings,
 
+    /// What the file says that may not be what was meant, a sentence each.
+    pub cautions: Vec<String>,
+
     /// Unknown keys, by their dotted path. The caller prints them; this module
     /// neither logs nor decides where diagnostics go.
     pub warnings: Vec<String>,
@@ -241,6 +244,7 @@ impl Default for Config {
             report: ReportSettings::default(),
             clean: CleanSettings::default(),
             duplicates: DuplicateSettings::default(),
+            cautions: Vec::new(),
             warnings: Vec::new(),
         }
     }
@@ -493,6 +497,7 @@ fn parse(path: &Path, text: &str) -> Result<Config, ConfigError> {
             .flatten()
             .map(|rule| (&rule.name, &rule.tags)),
     );
+    let cautions = unguarded(file.clean_rules.as_deref().unwrap_or_default());
     let rules = match file.clean_rules {
         Some(entries) => convert(entries).map_err(invalid)?,
         None => builtin_rules(),
@@ -544,8 +549,50 @@ fn parse(path: &Path, text: &str) -> Result<Config, ConfigError> {
                 .map(Strings::into_vec)
                 .unwrap_or_default(),
         },
+        cautions,
         warnings,
     })
+}
+
+/// Parts that destroy what a built-in rule guards, without saying a word about
+/// the guard.
+///
+/// The built-in `rust-target` leaves a project with uncommitted work alone. A
+/// rule in the file replaces the built-ins, and an absent `requires-clean-repo`
+/// is `false`, so rewriting the rule loses the guard with nothing to show for it.
+/// Not a changed default: that would change what an existing file removes. Saying
+/// the key either way is a decision, and ends the caution.
+fn unguarded(rules: &[RuleEntry]) -> Vec<String> {
+    let guarded: Vec<String> = builtin_rules()
+        .into_iter()
+        .flat_map(|rule| rule.parts)
+        .filter(|part| part.requires_clean_repo)
+        .flat_map(|part| part.includes)
+        .collect();
+
+    let mut said = Vec::new();
+    for rule in rules {
+        if rule.tier.as_deref() != Some("purge") || rule.enabled == Some(false) {
+            continue;
+        }
+        for (at, part) in rule.parts.iter().flatten().enumerate() {
+            let includes = part.includes.clone().map(Strings::into_vec);
+            let found = includes
+                .unwrap_or_default()
+                .into_iter()
+                .find(|pattern| guarded.contains(pattern));
+            if let (Some(pattern), None) = (found, part.requires_clean_repo) {
+                said.push(format!(
+                    "rule `{}`, part #{}: destroys `{pattern}` in projects with uncommitted work \
+                     too. Say `requires-clean-repo: true` to leave those alone, or `false` to keep \
+                     it so and end this message",
+                    rule.name.as_deref().unwrap_or_default(),
+                    at + 1,
+                ));
+            }
+        }
+    }
+    said
 }
 
 fn tags<'a>(rules: impl Iterator<Item = (&'a Option<String>, &'a Option<Strings>)>) -> Tags {
@@ -1837,5 +1884,31 @@ clean-rules:
         let err = load(Some(&missing), &UserDirs::default(), None).expect_err("must fail");
 
         assert!(err.to_string().contains("nope.toml"), "{err}");
+    }
+
+    /// The guard a rewritten rule loses is named; a rule that says either way
+    /// about it, one that can be put back from the trash, and one that is off are
+    /// not.
+    #[test]
+    fn a_purge_that_drops_the_built_in_git_guard_is_cautioned_about() {
+        let cautions = |tier: &str, rule: &str, part: &str| {
+            parse_for_test(&format!(
+                "clean-rules:\n  - name: mine\n    tier: {tier}\n    {rule}\n    parts:\n      \
+                 - root: \"*\"\n        includes: [\"**/x/\", \"**/target/\"]\n        {part}\n"
+            ))
+            .cautions
+        };
+
+        let said = cautions("purge", "", "");
+        assert_eq!(said.len(), 1, "{said:?}");
+        for named in ["mine", "part #1", "**/target/", "requires-clean-repo"] {
+            assert!(said[0].contains(named), "{said:?}");
+        }
+
+        assert!(cautions("purge", "", "requires-clean-repo: true").is_empty());
+        assert!(cautions("purge", "", "requires-clean-repo: false").is_empty());
+        assert!(cautions("trash", "", "").is_empty());
+        assert!(cautions("purge", "enabled: false", "").is_empty());
+        assert!(parse_for_test(DEFAULT_CONFIG).cautions.is_empty());
     }
 }
