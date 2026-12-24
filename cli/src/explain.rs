@@ -145,14 +145,19 @@ fn cleanup_mode(cleanup: &Cleanup, verbose: bool, out: &mut String) {
         " (the path you named)"
     };
 
-    if cleanup.roots.is_empty() {
+    let alone = cleanup.duplicates.is_none()
+        && cleanup.roots_from_rules
+        && cleanup.options.detect.rules.alone().next().is_some();
+    if cleanup.roots.is_empty() && !alone {
         let _ = writeln!(
             out,
             "Nothing would be examined: no rule names a directory, and no path was given."
         );
         return;
     }
-    let _ = writeln!(out, "{verb}:{source}");
+    if !cleanup.roots.is_empty() {
+        let _ = writeln!(out, "{verb}:{source}");
+    }
     for root in &cleanup.roots {
         let _ = writeln!(out, "  {}", root.display());
     }
@@ -340,6 +345,12 @@ fn write_rules(title: &str, rules: &Rules, out: &mut String) {
                     (true, false) => "  claims, but is not taken from",
                 }
             );
+            if rule.parts.is_empty() {
+                let _ = writeln!(out, "    no parts: runs once, when no path is given");
+                for action in rule.clean.iter().flat_map(|clean| clean.texts()) {
+                    let _ = writeln!(out, "      clean {action}");
+                }
+            }
             for (index, part) in rule.parts.iter().enumerate() {
                 let _ = writeln!(
                     out,

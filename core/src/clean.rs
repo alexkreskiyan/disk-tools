@@ -20,7 +20,7 @@ use crate::paths::{is_within, normalize_lexically, under_root};
 use crate::rules::{Part, UserDirs};
 use crate::sweep::{self, Swept, SweptEntry};
 use crate::tree::{ScanNode, ScanTree};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -139,14 +139,48 @@ pub enum Action {
     /// These go from inside it. The match itself stays, and the candidate's
     /// `allocated` is the sum of them.
     Inside(Swept),
+    /// The match itself goes, where its place among other actions matters.
+    Whole,
+    /// Something outside is started.
+    Run(Command),
+}
+
+/// A command with everything in it worked out. This crate starts none: whoever
+/// calls [`crate::apply_running`] does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Command {
+    pub program: String,
+    pub args: Vec<String>,
+    /// Where it runs.
+    pub dir: PathBuf,
+    pub env: BTreeMap<String, String>,
+    pub timeout_secs: Option<u64>,
+    /// A command that has to succeed first, or this one is passed over. Empty
+    /// when there is none.
+    pub if_ok: Vec<String>,
 }
 
 impl Candidate {
     /// What goes from inside, when the candidate itself stays.
     pub fn inside(&self) -> impl Iterator<Item = &Swept> {
-        self.actions.iter().map(|action| match action {
-            Action::Inside(swept) => swept,
+        self.actions.iter().filter_map(|action| match action {
+            Action::Inside(swept) => Some(swept),
+            _ => None,
         })
+    }
+
+    pub fn commands(&self) -> impl Iterator<Item = &Command> {
+        self.actions.iter().filter_map(|action| match action {
+            Action::Run(command) => Some(command),
+            _ => None,
+        })
+    }
+
+    /// Does this tool remove anything of it itself, whatever a command does?
+    pub fn removes(&self) -> bool {
+        let running = |action: &Action| matches!(action, Action::Run(_));
+        self.actions.is_empty() || !self.actions.iter().all(running)
     }
 }
 
@@ -166,6 +200,9 @@ pub enum ExcludeReason {
 
     /// A sweep found Cargo building in the directory.
     InUse,
+
+    /// Its path is not valid UTF-8, so no command can be given it.
+    NotText,
 }
 
 /// Something a rule matched and the plan then refused.
@@ -344,7 +381,7 @@ pub fn plan(tree: &ScanTree, options: &CleanOptions) -> CleanPlan {
     // whose members share a repository would ask the same question repeatedly.
     let mut repos: HashMap<PathBuf, git::RepoState> = HashMap::new();
 
-    'matches: for detection in detect(tree, &options.detect) {
+    for detection in detect(tree, &options.detect) {
         // Before the refusals: a run asked for some of the rules has nothing to
         // say about what the others would have been refused.
         if !options.detect.rules.takes_part(detection.part) {
@@ -378,58 +415,38 @@ pub fn plan(tree: &ScanTree, options: &CleanOptions) -> CleanPlan {
         let mut allocated = detection.allocated;
         let mut actions = Vec::new();
         let mut going: Vec<&ScanNode> = node.into_iter().collect();
+        let mut threshold = None;
         if let Some(steps) = options.detect.rules.steps_of(detection.part) {
-            let mut swept = Swept::default();
-            going.clear();
-            for step in &steps {
-                let (Some(node), now) = (node, options.detect.now) else {
-                    continue;
-                };
-                match step {
-                    // `steps_of` answers for a match that stays.
-                    Step::Whole => {}
-                    Step::Entries(entries) => going.extend(entries.of(node, now)),
-                    Step::Cargo(sweep) => {
-                        let found = sweep::find(node, sweep, now, &sweep::accessed);
-                        unwatched.extend(found.unwatched);
-                        let Some((found, inside)) = found.going else {
-                            continue;
-                        };
-                        if sweep::hold(&found.locks).is_err() {
-                            excluded.push(Excluded {
-                                path: detection.path,
-                                reason: ExcludeReason::InUse,
-                            });
-                            continue 'matches;
-                        }
-                        swept.builds = found.builds;
-                        swept.locks.extend(found.locks);
-                        going.extend(inside);
-                    }
-                }
-            }
-            // Two actions may name one thing, or one a thing inside the other's.
-            going.sort_by(|a, b| a.path.cmp(&b.path));
-            going.dedup_by(|inner, outer| is_within(&inner.path, &outer.path));
-            // The match was let through; what is in it may still be protected.
-            going.retain(|node| {
-                let protected = is_denied(&node.path, &denied);
-                if protected {
+            let acting = Acting {
+                node,
+                now: options.detect.now,
+                denied: &denied,
+            };
+            let worked = match acting.work_out(&steps, &detection.path) {
+                Ok(worked) => worked,
+                Err(reason) => {
                     excluded.push(Excluded {
-                        path: node.path.clone(),
-                        reason: ExcludeReason::Denylisted,
+                        path: detection.path,
+                        reason,
                     });
+                    continue;
                 }
-                !protected
-            });
+            };
+            unwatched.extend(worked.unwatched);
+            excluded.extend(worked.protected);
             // Nothing in it is to go, which is an answer and not a refusal.
-            if going.is_empty() {
+            if worked.actions.is_empty() {
                 continue;
             }
-            swept.entries = going.iter().map(|node| SweptEntry::of(node)).collect();
-            allocated = swept.entries.iter().map(|entry| entry.allocated).sum();
-            actions.push(Action::Inside(swept));
+            // What a command frees is not known, so it is the match that has to
+            // be large enough.
+            let runs = steps.iter().any(|step| matches!(step, Step::Run(_)));
+            threshold = runs.then_some(allocated);
+            allocated = worked.allocated;
+            actions = worked.actions;
+            going = worked.going;
         }
+        let threshold = threshold.unwrap_or(allocated);
 
         // The user's own narrowings, all after the refusals above so that a
         // denied or guarded path is still reported as such.
@@ -439,11 +456,11 @@ pub fn plan(tree: &ScanTree, options: &CleanOptions) -> CleanPlan {
         // and edit the rule. The rule is checked first, since it is the narrower
         // statement and the harder one to find.
         let rule_minimum = part.min_size;
-        if allocated < rule_minimum {
+        if threshold < rule_minimum {
             below_rule_minimum += 1;
             continue;
         }
-        if allocated < options.min_size {
+        if threshold < options.min_size {
             too_small += 1;
             continue;
         }
@@ -503,6 +520,150 @@ pub fn plan(tree: &ScanTree, options: &CleanOptions) -> CleanPlan {
         too_small,
         below_rule_minimum,
         unwatched,
+    }
+}
+
+/// The commands of the rules without parts, as a plan of their own to
+/// [`CleanPlan::merge`]. For a run over the rules' own roots: one told to look at
+/// a path is about that path.
+///
+/// The `path` of such a candidate is where its command runs.
+pub fn plan_alone(options: &CleanOptions) -> CleanPlan {
+    let mut plan = CleanPlan::default();
+    for rule in options.detect.rules.alone() {
+        if options.safe_only && rule.tier.needs_confirming() {
+            plan.filtered_out += 1;
+            continue;
+        }
+        let steps = rule.clean.iter().flat_map(|clean| &clean.steps);
+        let commands: Vec<Command> = steps
+            .filter_map(|step| match step {
+                Step::Run(run) => run.command(Path::new(""), true),
+                _ => None,
+            })
+            .collect();
+        let Some(first) = commands.first() else {
+            continue;
+        };
+        plan.candidates.push(Candidate {
+            path: first.dir.clone(),
+            rule: rule.name.clone(),
+            tier: rule.tier,
+            purge: rule.tier == Tier::Purge || options.purge_all,
+            allocated: 0,
+            actions: commands.into_iter().map(Action::Run).collect(),
+            duplicate_of: None,
+            shared: false,
+        });
+    }
+    plan
+}
+
+/// One match, having its rule's steps worked out for it.
+struct Acting<'a> {
+    node: Option<&'a ScanNode>,
+    now: SystemTime,
+    denied: &'a [PathBuf],
+}
+
+#[derive(Default)]
+struct Worked<'a> {
+    actions: Vec<Action>,
+    allocated: u64,
+    /// Every node some action removes.
+    going: Vec<&'a ScanNode>,
+    /// What the match holds that is protected, and was named all the same.
+    protected: Vec<Excluded>,
+    unwatched: Vec<PathBuf>,
+}
+
+impl<'a> Acting<'a> {
+    fn work_out(&self, steps: &[Step], path: &Path) -> Result<Worked<'a>, ExcludeReason> {
+        let mut worked = Worked::default();
+        let Some(node) = self.node else {
+            return Ok(worked);
+        };
+        // Removals between two commands are one action.
+        let mut swept = Swept::default();
+        let mut inside: Vec<&ScanNode> = Vec::new();
+        for step in steps {
+            match step {
+                Step::Whole => {
+                    inside.clear();
+                    swept = Swept::default();
+                    worked.actions.push(Action::Whole);
+                    worked.allocated = node.allocated;
+                    worked.going = vec![node];
+                }
+                Step::Entries(entries) => inside.extend(entries.of(node, self.now)),
+                Step::Cargo(sweep) => {
+                    let found = sweep::find(node, sweep, self.now, &sweep::accessed);
+                    worked.unwatched.extend(found.unwatched);
+                    let Some((found, taken)) = found.going else {
+                        continue;
+                    };
+                    if sweep::hold(&found.locks).is_err() {
+                        return Err(ExcludeReason::InUse);
+                    }
+                    swept.builds = found.builds;
+                    swept.locks.extend(found.locks);
+                    inside.extend(taken);
+                }
+                Step::Run(run) => {
+                    self.take(&mut worked, &mut swept, &mut inside);
+                    let command = run.command(path, node.is_dir);
+                    let command = command.ok_or(ExcludeReason::NotText)?;
+                    worked.actions.push(Action::Run(command));
+                }
+            }
+        }
+        self.take(&mut worked, &mut swept, &mut inside);
+        Ok(worked)
+    }
+
+    /// Make one action of what was named since the last.
+    fn take(&self, worked: &mut Worked<'a>, swept: &mut Swept, inside: &mut Vec<&'a ScanNode>) {
+        let mut going = std::mem::take(inside);
+        let mut swept = std::mem::take(swept);
+        // Two actions may name one thing, or one a thing inside the other's.
+        going.sort_by(|a, b| a.path.cmp(&b.path));
+        going.dedup_by(|inner, outer| is_within(&inner.path, &outer.path));
+        going.retain(|node| {
+            let gone = worked.going.iter();
+            !gone
+                .into_iter()
+                .any(|gone| is_within(&node.path, &gone.path))
+        });
+        // The match was let through; what is in it may still be protected.
+        going.retain(|node| {
+            let protected = is_denied(&node.path, self.denied);
+            if protected {
+                worked.protected.push(Excluded {
+                    path: node.path.clone(),
+                    reason: ExcludeReason::Denylisted,
+                });
+            }
+            !protected
+        });
+        if going.is_empty() {
+            return;
+        }
+        swept.entries = going
+            .iter()
+            .map(|node| {
+                // Less what an action before this one took from inside it.
+                let before = worked.going.iter();
+                let before = before.filter(|gone| is_within(&gone.path, &node.path));
+                let taken: u64 = before.map(|gone| gone.allocated).sum();
+                SweptEntry {
+                    allocated: node.allocated.saturating_sub(taken),
+                    path: node.path.clone(),
+                }
+            })
+            .collect();
+        worked.allocated += swept.entries.iter().map(|it| it.allocated).sum::<u64>();
+        worked.actions.push(Action::Inside(swept));
+        worked.going.extend(going);
     }
 }
 
@@ -2530,5 +2691,92 @@ mod tests {
 
         options.detect.rules = options.detect.rules.taking_whole();
         assert_eq!(plan(&tree, &options).candidates, []);
+    }
+
+    // ---- commands ----------------------------------------------------------
+
+    fn kinds(candidate: &Candidate) -> Vec<&'static str> {
+        let kind = |action: &Action| match action {
+            Action::Inside(_) => "inside",
+            Action::Whole => "whole",
+            Action::Run(_) => "run",
+        };
+        candidate.actions.iter().map(kind).collect()
+    }
+
+    #[test]
+    fn a_command_keeps_its_place_among_removals() {
+        let tree = tree(dir(
+            "/w",
+            vec![dir(
+                "/w/cache",
+                vec![dir("/w/cache/a", vec![file("/w/cache/a/x", 100)])],
+            )],
+        ));
+        let run = r#"run("tool", dir)"#;
+        let of = |actions: &[&str]| {
+            let found = plan(&tree, &thinning("/home/me", "**/cache/", actions));
+            found.candidates.into_iter().next().expect("a candidate")
+        };
+
+        let ran = of(&[run]);
+        assert_eq!((kinds(&ran), ran.allocated), (vec!["run"], 0));
+        assert!(!ran.removes());
+
+        let both = of(&[r#"remove(entries("a/x"))"#, run, r#"remove(entries("a/"))"#]);
+        assert_eq!(kinds(&both), ["inside", "run", "inside"]);
+        assert_eq!(both.allocated, 4096 + 100, "`x` is counted once");
+
+        let whole = of(&[r#"remove(entries("a/"))"#, run, "remove(dir)"]);
+        assert_eq!(kinds(&whole), ["inside", "run", "whole"]);
+        assert_eq!(whole.allocated, 2 * 4096 + 100);
+        assert!(whole.removes());
+    }
+
+    #[test]
+    fn a_command_is_asked_for_a_match_that_is_large_enough() {
+        let tree = tree(dir(
+            "/w",
+            vec![dir("/w/cache", vec![file("/w/cache/x", 100)])],
+        ));
+        let mut options = thinning("/home/me", "**/cache/", &[r#"run("tool")"#]);
+        options.min_size = 4096;
+        assert_eq!(plan(&tree, &options).candidates.len(), 1);
+        options.min_size = 1 << 20;
+        assert_eq!(plan(&tree, &options).too_small, 1);
+    }
+
+    #[test]
+    fn a_rule_without_parts_is_planned_once_and_apart() {
+        let clean = crate::Clean::new(&[r#"run("docker", "image", "prune")"#.to_owned()], &[]);
+        let docker = Rule {
+            name: "docker".into(),
+            clean: Some(clean.expect("compiles")),
+            ..Rule::default()
+        };
+        let home = UserDirs {
+            home: Some("/home/me".into()),
+            ..UserDirs::default()
+        };
+        let mut options = with(home, vec![docker.clone()]);
+        let empty = tree(dir("/w", vec![]));
+        assert_eq!(plan(&empty, &options).candidates, []);
+
+        let alone = plan_alone(&options);
+        assert_eq!(alone.candidates.len(), 1);
+        assert_eq!(alone.candidates[0].path, Path::new("/home/me"));
+        assert_eq!(kinds(&alone.candidates[0]), ["run"]);
+        assert_eq!(alone.reclaimable, 0);
+
+        options.safe_only = true;
+        assert_eq!(plan_alone(&options).filtered_out, 1);
+        options.safe_only = false;
+        options.detect.rules = options.detect.rules.only(&[]);
+        assert_eq!(plan_alone(&options).candidates, []);
+
+        // Nobody knows where home is, and the command would run in it.
+        let nowhere = with(UserDirs::default(), vec![docker]);
+        assert_eq!(plan_alone(&nowhere).candidates, []);
+        assert_eq!(nowhere.detect.rules.dropped().len(), 1);
     }
 }

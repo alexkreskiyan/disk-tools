@@ -6,6 +6,7 @@
 
 use super::clean::{Inside, Narrowed, Selection, Step};
 use super::parse::{Arg, ExprError, Kind, Node, Op};
+use super::run::Run;
 use super::{
     Ask, Asked, CONTENTS, LISTING, NOTHING, REPOSITORY, Reads, Test, VOLUME, at_least_as_old_as,
     beside, older_than,
@@ -23,12 +24,15 @@ use std::time::Duration;
 pub(super) enum Subject {
     Dir,
     File,
+    /// The rule has no parts, and runs once.
+    Nothing,
 }
 
 impl Subject {
     pub fn of(includes: &[String], text: &str) -> Result<Self, ExprError> {
         let directories = includes.iter().filter(|it| it.ends_with('/')).count();
         match directories {
+            _ if includes.is_empty() => Ok(Subject::Nothing),
             0 => Ok(Subject::File),
             all if all == includes.len() => Ok(Subject::Dir),
             _ => Err(ExprError::new(
@@ -39,8 +43,9 @@ impl Subject {
         }
     }
 
-    fn word(self) -> &'static str {
+    pub fn word(self) -> &'static str {
         match self {
+            Subject::Nothing => "",
             Subject::Dir => "dir",
             Subject::File => "file",
         }
@@ -49,8 +54,8 @@ impl Subject {
 
 /// Where an expression stands, which decides what it may say.
 #[derive(Clone, Copy)]
-struct Scope {
-    subject: Subject,
+pub(super) struct Scope {
+    pub subject: Subject,
     /// In `clean`, where the match itself is a value and there are actions.
     acting: bool,
 }
@@ -118,11 +123,11 @@ enum Gives {
 }
 
 /// The arguments of a call, taken one by one. What is left over is refused.
-struct Args<'a> {
-    left: Vec<&'a Arg>,
+pub(super) struct Args<'a> {
+    pub left: Vec<&'a Arg>,
     call: &'a Node,
     usage: &'static str,
-    scope: Scope,
+    pub scope: Scope,
 }
 
 impl Args<'_> {
@@ -159,7 +164,7 @@ impl Args<'_> {
         Ok(Some(bytes))
     }
 
-    fn misused(&self) -> ExprError {
+    pub fn misused(&self) -> ExprError {
         ExprError::new(self.call.at.clone(), format!("write {}", self.usage))
     }
 }
@@ -172,12 +177,14 @@ struct Row {
 
 impl Row {
     fn acts(&self) -> bool {
-        matches!(self.on, On::Cargo | On::Entries) || ["remove", "entries"].contains(&self.name)
+        matches!(self.on, On::Cargo | On::Entries)
+            || ["remove", "entries", "run"].contains(&self.name)
     }
 
     fn usage(&self) -> &'static str {
         match self.name {
             "remove" => "`remove(dir)` or `remove(entries(\"…\"))`",
+            "run" => "`run(\"program\", \"argument\", …)`",
             "entries" => "`entries(\"…\")`",
             "older" => "`.older(30d)`",
             "except" => "`.except(newest=3)` or `.except(under=5G)`",
@@ -281,6 +288,11 @@ const ROWS: &[Row] = &[
             )),
             None => Err(args.misused()),
         }),
+    },
+    Row {
+        on: On::Nothing,
+        name: "run",
+        gives: Gives::Call(|_, args| Ok(Value::Action(Step::Run(Run::new(args)?)))),
     },
     Row {
         on: On::Entries,
@@ -394,11 +406,16 @@ pub(super) fn action(node: &Node, subject: Subject) -> Result<Step, ExprError> {
         other => Err(ExprError::new(
             node.at.clone(),
             format!(
-                "this is {}, and `clean` says what is done: `remove(…)` or `cargo.unused(…)`",
+                "this is {}, and `clean` says what is done: `remove(…)`, `run(…)` or `cargo.unused(…)`",
                 other.type_name()
             ),
         )),
     }
+}
+
+/// What `node` is, for saying that something else is wanted.
+pub(super) fn asked_for(node: &Node, scope: Scope) -> Result<&'static str, ExprError> {
+    value(node, scope).map(|value| value.type_name())
 }
 
 /// Check that `node` is a condition, and compile it.
@@ -468,6 +485,9 @@ fn value(node: &Node, scope: Scope) -> Result<Value, ExprError> {
             if ["contains", "entries"].contains(&name.as_str()) && scope.subject == Subject::File {
                 return refuse("the part matches files, and nothing is in a file".into());
             }
+            if ["remove", "entries"].contains(&name.as_str()) && scope.subject == Subject::Nothing {
+                return refuse("the rule has no `parts`, so there is nothing to remove".into());
+            }
             called(row, None, Some(args), node, scope)?
         }
         Kind::Member(of, name, args) => {
@@ -510,6 +530,12 @@ fn find(on: On, name: &str) -> Option<&'static Row> {
 fn named(name: &str, scope: Scope, at: &Range<usize>) -> Result<Option<On>, ExprError> {
     Ok(match name {
         "dir" | "file" if name == scope.subject.word() => Some(On::Match),
+        "dir" | "file" if scope.subject == Subject::Nothing => {
+            return Err(ExprError::new(
+                at.clone(),
+                "the rule has no `parts`, so there is no match to speak of",
+            ));
+        }
         "dir" => {
             return Err(ExprError::new(
                 at.clone(),
@@ -524,7 +550,7 @@ fn named(name: &str, scope: Scope, at: &Range<usize>) -> Result<Option<On>, Expr
         }
         "disk" => Some(On::Disk),
         "git" => Some(On::Git),
-        "cargo" if scope.acting => Some(On::Cargo),
+        "cargo" if scope.acting && scope.subject == Subject::Dir => Some(On::Cargo),
         _ => None,
     })
 }

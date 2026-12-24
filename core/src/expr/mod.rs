@@ -12,6 +12,7 @@
 mod check;
 mod clean;
 mod parse;
+mod run;
 
 pub use clean::Clean;
 pub(crate) use clean::{Step, sweep_text};

@@ -434,6 +434,7 @@ mod tests {
         let outcome = CleanOutcome {
             swept: Reclaimed::default(),
             thinned: Reclaimed::default(),
+            ran: Vec::new(),
             trashed: Reclaimed {
                 paths: vec![PathBuf::from("/p/target")],
                 bytes: 2048,

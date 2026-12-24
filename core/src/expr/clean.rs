@@ -5,7 +5,9 @@
 
 use super::check::{self, Subject};
 use super::parse::{self, ExprError};
+use super::run::Run;
 use crate::detect::untouched;
+use crate::rules::UserDirs;
 use crate::sweep::Sweep;
 use crate::tree::ScanNode;
 use globset::GlobMatcher;
@@ -30,6 +32,8 @@ pub(crate) enum Step {
     Entries(Selection),
     /// `cargo.unused(…)`.
     Cargo(Sweep),
+    /// `run(…)`.
+    Run(Run),
 }
 
 impl Clean {
@@ -61,9 +65,24 @@ impl Clean {
         &self.texts
     }
 
-    /// Does the match go whole, whatever else is said?
+    /// Does it run a command? What one deletes is past any trash, and unknown.
+    pub fn runs(&self) -> bool {
+        self.steps.iter().any(|step| matches!(step, Step::Run(_)))
+    }
+
+    /// Put this user's directories in, or say which of them is not known.
+    pub(crate) fn settle(&mut self, dirs: &UserDirs, matches: bool) -> Result<(), String> {
+        for step in &mut self.steps {
+            if let Step::Run(run) = step {
+                run.settle(dirs, matches)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Does the match go whole, and nothing else is done?
     pub fn takes_all(&self) -> bool {
-        self.steps.iter().any(|step| matches!(step, Step::Whole))
+        !self.runs() && self.steps.iter().any(|step| matches!(step, Step::Whole))
     }
 
     /// Does it sweep a Cargo build directory? What that takes is compiled again

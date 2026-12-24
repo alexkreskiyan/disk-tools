@@ -17,7 +17,8 @@
 use super::tree::format_size;
 use crate::args::{Intent, Report, Sort};
 use disk_tools_core::{
-    Candidate, CleanOutcome, CleanPlan, ExcludeReason, Excluded, ScanNode, ScanTree, Swept, Tier,
+    Candidate, CleanOutcome, CleanPlan, Command, Ended, ExcludeReason, Excluded, Ran, ScanNode,
+    ScanTree, Swept, Tier,
 };
 use std::fmt::Write;
 use std::path::Path;
@@ -37,29 +38,85 @@ pub fn render_clean(
 ) -> String {
     let mut out = String::new();
 
-    if plan.candidates.is_empty() {
+    let sized: Vec<&Candidate> = plan.candidates.iter().filter(|c| c.removes()).collect();
+    if sized.is_empty() {
         // Finding nothing is an ordinary outcome, not a failure, and the report
         // should not make it read like one.
-        let _ = writeln!(out, "Nothing to clean.");
+        if plan.candidates.is_empty() {
+            let _ = writeln!(out, "Nothing to clean.");
+        }
     } else {
         if report.depth == 0 {
-            write_rules(&plan.candidates, report.sort, &mut out);
+            write_rules(&sized, report.sort, &mut out);
         } else {
-            write_candidates(
-                &plan.candidates,
-                report.sort,
-                report.depth,
-                inside,
-                &mut out,
-            );
+            write_candidates(&sized, report.sort, report.depth, inside, &mut out);
         }
         let _ = writeln!(out);
         write_total(plan, &mut out);
     }
+    write_commands(plan, report.depth, &mut out);
 
     write_notices(plan, hidden_by_safe, intent, &mut out);
 
     out
+}
+
+/// How many commands of one rule the short report spells out.
+const COMMANDS_SHOWN: usize = 3;
+
+/// The commands, apart from what has a size: nobody knows what one will free.
+fn write_commands(plan: &CleanPlan, depth: usize, out: &mut String) {
+    let mut rules: Vec<(&Candidate, Vec<&Command>)> = Vec::new();
+    for candidate in &plan.candidates {
+        let commands = candidate.commands();
+        match rules.iter_mut().find(|(it, _)| it.rule == candidate.rule) {
+            Some((_, found)) => found.extend(commands),
+            None => rules.push((candidate, commands.collect())),
+        }
+    }
+    rules.retain(|(_, commands)| !commands.is_empty());
+    if rules.is_empty() {
+        return;
+    }
+    if !out.is_empty() {
+        let _ = writeln!(out);
+    }
+    let _ = writeln!(out, "Commands to run; what they free is not known:");
+    for (candidate, commands) in rules {
+        let shown = match depth {
+            0 => COMMANDS_SHOWN,
+            _ => commands.len(),
+        };
+        for command in commands.iter().take(shown) {
+            let tier = fate(candidate.tier, false);
+            let typed = crate::run::shown(command);
+            let _ = writeln!(out, "  {}  {tier}  {typed}", candidate.rule);
+            let _ = writeln!(out, "      {}", circumstances(command));
+        }
+        if commands.len() > shown {
+            let more = commands.len() - shown;
+            let _ = writeln!(
+                out,
+                "  {}  and {more} more; -d 1 lists them",
+                candidate.rule
+            );
+        }
+    }
+}
+
+/// Where it runs, and what else decides how.
+fn circumstances(command: &Command) -> String {
+    let mut said = format!("in {}", command.dir.display());
+    for (name, value) in &command.env {
+        let _ = write!(said, ", {name}={value}");
+    }
+    if let Some(secs) = command.timeout_secs {
+        let _ = write!(said, ", for {secs} s at most");
+    }
+    if !command.if_ok.is_empty() {
+        let _ = write!(said, ", if `{}` succeeds", command.if_ok.join(" "));
+    }
+    said
 }
 
 /// "candidate is" / "candidates are" — the verb has to agree with the noun, not
@@ -155,7 +212,9 @@ pub fn render_outcome(outcome: &CleanOutcome, shared_removed: bool) -> String {
     let mut out = String::new();
     let attempted = outcome.count() + outcome.failed.len();
 
-    if outcome.count() == 0 {
+    if attempted == 0 && !outcome.ran.is_empty() {
+        // Nothing was to be removed from here.
+    } else if outcome.count() == 0 {
         let _ = writeln!(out, "Removed nothing.");
     } else {
         // "At most" whenever something removed held content reachable from
@@ -201,6 +260,8 @@ pub fn render_outcome(outcome: &CleanOutcome, shared_removed: bool) -> String {
         );
     }
 
+    write_ran(&outcome.ran, &mut out);
+
     if outcome.failed.is_empty() {
         return out;
     }
@@ -245,6 +306,40 @@ pub fn render_outcome(outcome: &CleanOutcome, shared_removed: bool) -> String {
     out
 }
 
+/// How the commands ended. One reason said by many of a rule is said once.
+fn write_ran(ran: &[Ran], out: &mut String) {
+    let done = ran.iter().filter(|it| it.ended == Ended::Done).count();
+    if done > 0 {
+        let noun = if done == 1 { "command" } else { "commands" };
+        let _ = writeln!(out, "Ran {done} {noun}.");
+    }
+    let mut skipped: Vec<(&str, &str, usize)> = Vec::new();
+    for one in ran {
+        match &one.ended {
+            Ended::Done => {}
+            Ended::Skipped(why) => {
+                let same = |it: &&mut (&str, &str, usize)| it.0 == one.rule && it.1 == why;
+                match skipped.iter_mut().find(same) {
+                    Some(it) => it.2 += 1,
+                    None => skipped.push((&one.rule, why, 1)),
+                }
+            }
+            Ended::Failed(why) => {
+                let typed = crate::run::shown(&one.command);
+                let dir = one.command.dir.display();
+                let _ = writeln!(out, "Failed: {}: {typed} (in {dir}) — {why}", one.rule);
+            }
+        }
+    }
+    for (rule, why, times) in skipped {
+        let times = match times {
+            1 => String::new(),
+            times => format!(", {times} times"),
+        };
+        let _ = writeln!(out, "Skipped: {rule}: {why}{times}");
+    }
+}
+
 /// One line per rule: which of them is doing this, and to how much.
 ///
 /// The default, because "what would this take" is asked of the whole run before
@@ -253,7 +348,7 @@ pub fn render_outcome(outcome: &CleanOutcome, shared_removed: bool) -> String {
 ///
 /// Every candidate of a rule carries that rule's tier, so a group has exactly
 /// one and can state it.
-fn write_rules(candidates: &[Candidate], sort: Sort, out: &mut String) {
+fn write_rules(candidates: &[&Candidate], sort: Sort, out: &mut String) {
     let mut groups: Vec<Group> = Vec::new();
     for candidate in candidates {
         match groups.iter_mut().find(|g| g.rule == candidate.rule) {
@@ -321,7 +416,7 @@ struct Group<'a> {
 }
 
 fn write_candidates(
-    candidates: &[Candidate],
+    candidates: &[&Candidate],
     sort: Sort,
     depth: usize,
     inside: &[ScanTree],
@@ -330,7 +425,7 @@ fn write_candidates(
     // Borrowed and sorted here rather than in the plan. `CleanPlan.candidates`
     // is ordered by path so that two runs over one tree produce identical
     // plans, and that is worth more than saving this sort.
-    let mut candidates: Vec<&Candidate> = candidates.iter().collect();
+    let mut candidates: Vec<&Candidate> = candidates.to_vec();
     match sort {
         Sort::Name => candidates.sort_by(|a, b| a.path.cmp(&b.path)),
         Sort::Size => {
@@ -518,6 +613,7 @@ fn excuse(reason: &ExcludeReason) -> &'static str {
         ExcludeReason::DirtyRepo => {
             "uncommitted changes; set requires-clean-repo = false on the rule to include"
         }
+        ExcludeReason::NotText => "its path is not valid UTF-8, so no command can be given it",
         ExcludeReason::InUse => "Cargo is building in it; run again when it is done",
     }
 }
@@ -1119,6 +1215,7 @@ mod outcome_tests {
         let outcome = CleanOutcome {
             swept: Reclaimed::default(),
             thinned: Reclaimed::default(),
+            ran: Vec::new(),
             trashed: Reclaimed {
                 paths: vec![PathBuf::from("/p/node_modules")],
                 bytes: 2048,
@@ -1145,6 +1242,7 @@ mod outcome_tests {
         let outcome = CleanOutcome {
             swept: Reclaimed::default(),
             thinned: Reclaimed::default(),
+            ran: Vec::new(),
             trashed: Reclaimed {
                 paths: Vec::new(),
                 bytes: 0,
@@ -1171,6 +1269,7 @@ mod outcome_tests {
         let outcome = CleanOutcome {
             swept: Reclaimed::default(),
             thinned: Reclaimed::default(),
+            ran: Vec::new(),
             trashed: Reclaimed {
                 paths: vec![PathBuf::from("/p/gone")],
                 bytes: 1024,
@@ -1200,6 +1299,7 @@ mod outcome_tests {
         let outcome = CleanOutcome {
             swept: Reclaimed::default(),
             thinned: Reclaimed::default(),
+            ran: Vec::new(),
             trashed: Reclaimed {
                 paths: vec![PathBuf::from("/p/node_modules")],
                 bytes: 4096,
@@ -1224,6 +1324,7 @@ mod outcome_tests {
         let outcome = CleanOutcome {
             swept: Reclaimed::default(),
             thinned: Reclaimed::default(),
+            ran: Vec::new(),
             trashed: Reclaimed {
                 paths: Vec::new(),
                 bytes: 0,
@@ -1315,6 +1416,7 @@ mod purge_tests {
         CleanOutcome {
             swept: Reclaimed::default(),
             thinned: Reclaimed::default(),
+            ran: Vec::new(),
             trashed: Reclaimed {
                 paths: vec![PathBuf::from("/p/gone")],
                 bytes: 1024,
@@ -1335,6 +1437,7 @@ mod purge_tests {
         let purged = CleanOutcome {
             swept: Reclaimed::default(),
             thinned: Reclaimed::default(),
+            ran: Vec::new(),
             purged: partial().trashed,
             trashed: Reclaimed::default(),
             failed: partial().failed,
