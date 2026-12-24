@@ -854,7 +854,7 @@ clean-rules:
 **A node is claimed when it satisfies any one part.** The rule carries its
 identity and its consequence; a part carries everything that decides whether an
 object qualifies — `root`, `includes`, `excludes`, `requires`,
-`requires-clean-repo`, `older-than`, `min-size`.
+`requires-clean-repo`, `older-than`, `min-size`, `when`.
 
 That split is what the shape is for. `requires` is matched **all**, so one part
 listing both `*.csproj` and `*.fsproj` demands *both* beside the node. Two parts
@@ -870,9 +870,10 @@ two lines per rule is the cheaper side of that.
 | `root` | required. `"*"` means wherever the scan goes. `~`, `%LOCALAPPDATA%` and `%APPDATA%` expand from your environment — and **a token that cannot be resolved drops that part**, never widens it |
 | `includes` | globs relative to `root`. A trailing `/` means **directory only**, as in gitignore: `**/*.pyc` matches files, `**/node_modules/` does not match a file of that name. **`*` stops at a separator, `**` crosses one** — `*/` is the direct children of `root`, `**/` is everything under it |
 | `excludes` | matched by `includes`, but left alone |
-| `requires` | paths relative to the directory holding the match, each of which must find something. `Cargo.toml` is the file beside it; `src/main.rs` descends from there. Globs, because build systems name their marker after the project. Matched **all** |
+| `requires` | names beside the match, each of which must find something. Names and not paths: one with a `/` finds nothing, and is named on stderr. Globs, because build systems name their marker after the project. Matched **all** |
 | `requires-clean-repo` | skip a match whose repository has uncommitted work |
 | `older-than`, `min-size` | this part only, so "old `bin/`, any `obj/`" is sayable |
+| `when` | any other question, [as an expression](#asking-anything-else-when) |
 
 **`older-than` asks about everything inside.** A directory is as old as the newest thing in it, at any
 depth, so one file written yesterday keeps the whole directory. Before 0.10 only the directory's own
@@ -891,6 +892,56 @@ claiming anything.
 
 `min-size` on a part narrows the plan just as `--min-size` does, and the report
 says which of the two applied. They are different things to go and change.
+
+### Asking anything else: `when`
+
+`root` and `includes` say where to look. `when` says whether what was found goes:
+
+```yaml
+clean-rules:
+  - name: rust-stale
+    tier: purge
+    parts:
+      - root: "~/Projects"
+        includes: ["**/target/"]
+        when: beside("Cargo.toml") and dir.size > 5G and disk.free < 100G
+```
+
+It needs no quotes in YAML. It is checked when the file is read, before anything is walked, and a
+mistake stops the run with exit 2:
+
+```
+rule `rust-stale`, part #1, `when`:
+    dir.size > 30d
+               ^^^ a duration, and `dir.size` is a size
+```
+
+| Expression | Meaning |
+|---|---|
+| `dir.name` | its name; compared with `==` and `!=` |
+| `dir.name.matches("tmp-*")` | so are `dir.path` and `dir.parent`, which are whole paths |
+| `beside("Cargo.toml")` | something next to it has this name |
+| `contains("**/*.log")` | something in it matches, relative to it; a trailing `/` means a directory |
+| `dir.age` | time since the newest date in it, at any depth |
+| `dir.size` | its size on disk |
+| `disk.free` | free space on its volume, before anything is removed |
+| `git.clean` | its repository has no uncommitted work, or it is in none |
+
+Joined with `and`, `or`, `not` and parentheses; compared with `<`, `<=`, `>`, `>=`, `==`, `!=`. Sizes are
+whole numbers with `K`, `M`, `G` or `T`, durations with `d`, `w`, `m` (30 days) or `y`. The case matters
+here: `5M` is a size and `5m` is five months.
+
+A part whose `includes` match files says `file` where this says `dir`. One that matches both has to be
+made two parts.
+
+**What cannot be told is a no, under `not` too.** Where a date is missing, neither `dir.age > 30d` nor
+`not dir.age > 30d` holds, so nothing is removed for want of an answer.
+
+A match for which `when` does not hold is left to the next rule, and the search goes on into it. That is
+the difference from `min-size`, which passes a small match over whole. The other keys are the same
+questions in short, and all of them have to hold beside `when`; `--explain` prints them together as one
+expression. A repository `requires-clean-repo` refused is named in the report, and one `git.clean` said
+no to is not.
 
 ### Running some of the rules
 
@@ -1193,6 +1244,7 @@ Cleanup, first — these are the ones worth reading before your first `clean`:
 | **`clean` refuses rather than prompting** | For the `confirm` tier it stops and asks you to add `--safe` or `--yes`, rather than asking about each path. A real prompt needs stdin, TTY detection and a story for piped input, which belongs with the interactive browser. See [The refusal](#the-refusal). |
 | **A bare `clean` removes** | It walks your rules' roots and takes what they claim. That is what the verb says, and it goes to the trash, but the shipped config roots `user-caches` at your home directory — so `preview` is the one to explore with. See [Running with no path](#running-with-no-path). |
 | **The browser writes your config file** | `a` then `↵` edits `config.yml` in place. Comments survive and neighbouring rules are untouched, but it is a program editing a file you may also be editing — `R` re-reads, and there is no merge. See [The browser writes your config file](#the-browser-writes-your-config-file). |
+| **A file's row colour does not consult `git.clean` or `disk.free` in a `when`** | A directory gets the answer with its size. A file is coloured from the listing, which does not wait for `git status`, so it reads as `in scope`; `D` and `clean` ask and are right |
 | **Row colours do not consult `requires-clean-repo`** | `included` means the rule's patterns and its cheap predicates match. Whether `clean` will actually act also depends on the git guard, which costs a `git status` per repository and is not run per row. A yellow row inside a dirty repository is still refused by `clean`, with a reason. |
 | **`--dup` does not compare bytes, it compares blake3 hashes** | Two files are called identical when a 256-bit cryptographic digest of each agrees. There is no final `memcmp`, which would double every read to defend against something that does not happen. |
 | **`--keep-in` does not protect a directory** | It decides which copy a group *keeps*, not which copies are safe. Three copies inside `~/Photos` still lose two. See [Which copy stays](#which-copy-stays). |

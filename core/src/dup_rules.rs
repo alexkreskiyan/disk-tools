@@ -247,7 +247,8 @@ mod tests {
 
     fn facts<'a>(siblings: &'a [&'a str]) -> Facts<'a> {
         Facts {
-            untouched_inside: &|_| false,
+            contents: &crate::expr::OneFile(None),
+            outside: None,
             is_dir: false,
             modified: None,
             now: std::time::SystemTime::UNIX_EPOCH,

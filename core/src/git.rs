@@ -25,9 +25,11 @@ use std::process::{Command, Output};
 pub(crate) enum RepoState {
     /// Tracked, and everything is committed.
     Clean,
-    /// Uncommitted work — or a repository we could not read, which is treated
-    /// the same way on purpose.
+    /// Uncommitted work.
     Dirty,
+    /// It could not be asked. The guard treats this as [`Self::Dirty`]; apart from
+    /// it so that `not git.clean` does not hold of what nobody could read.
+    Unreadable,
 }
 
 /// The nearest ancestor holding a `.git`, `path` itself included.
@@ -89,9 +91,7 @@ pub(crate) fn state(repo: &Path) -> RepoState {
 /// Turn the outcome of running git into a verdict.
 ///
 /// Only one shape means clean: the command ran, succeeded, and printed nothing.
-/// Everything else is [`RepoState::Dirty`] — and that is the whole safety
-/// argument, so it is a single fall-through arm rather than a list of cases
-/// somebody could forget to extend:
+/// Nothing else is, whichever of the two others it comes to:
 ///
 /// - **`Err`** — no `git` on `PATH`, or it could not be executed. §8.2.3 step 3.
 /// - **Non-zero exit** — a corrupt repository, or one git refuses to read.
@@ -100,7 +100,8 @@ pub(crate) fn state(repo: &Path) -> RepoState {
 fn interpret(result: io::Result<Output>) -> RepoState {
     match result {
         Ok(output) if output.status.success() && output.stdout.is_empty() => RepoState::Clean,
-        _ => RepoState::Dirty,
+        Ok(output) if output.status.success() => RepoState::Dirty,
+        _ => RepoState::Unreadable,
     }
 }
 
@@ -245,7 +246,7 @@ mod tests {
 
         assert_eq!(
             state_for(&dir.path().join("target")),
-            Some(RepoState::Dirty),
+            Some(RepoState::Unreadable),
             "a .git file is a repository, and an unreadable one is dirty"
         );
     }
@@ -290,12 +291,12 @@ mod tests {
     /// manipulated from inside the test — but a missing binary *is* exactly the
     /// error `Command::output` returns, so the real branch is exercised.
     #[test]
-    fn a_missing_git_binary_is_treated_as_dirty() {
+    fn a_missing_git_binary_is_not_clean() {
         let missing = io::Error::from(io::ErrorKind::NotFound);
 
         assert_eq!(
             interpret(Err(missing)),
-            RepoState::Dirty,
+            RepoState::Unreadable,
             "when the tool cannot know, it does not delete"
         );
     }
@@ -303,7 +304,7 @@ mod tests {
     /// A repository git itself refuses to read exits non-zero. Trusting only the
     /// exit code, or only the empty stdout, would call that clean.
     #[test]
-    fn a_repository_git_cannot_read_is_dirty() {
+    fn a_repository_git_cannot_read_is_not_clean() {
         let dir = tempfile::tempdir().expect("tempdir");
         // A `.git` that is neither a valid directory nor a valid pointer file.
         fs::write(dir.path().join(".git"), b"not a git link").expect("write");
@@ -312,7 +313,7 @@ mod tests {
 
         assert_eq!(
             state,
-            Some(RepoState::Dirty),
+            Some(RepoState::Unreadable),
             "an unreadable repository must never read as clean"
         );
     }

@@ -17,11 +17,12 @@
 //! Nothing here removes, ranks or excludes anything. It reports what matched;
 //! the denylist, the tiers and the totals belong to the cleanup engine.
 
+use crate::expr::{Contents, Outside, PathTest};
 use crate::rules::Facts;
 use crate::rules::{Rules, UserDirs};
 use crate::tree::{ScanNode, ScanTree};
 use globset::Candidate;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 /// Everything the rules need, all of it explicit.
@@ -94,7 +95,8 @@ pub struct Detection {
 pub fn detect(tree: &ScanTree, options: &DetectOptions) -> Vec<Detection> {
     let mut found = Vec::new();
     // The root has no containing directory, so it has no siblings to consult.
-    visit(&tree.root, &[], options, &mut found);
+    let outside = options.rules.outside();
+    visit(&tree.root, &[], options, &outside, &mut found);
     found
 }
 
@@ -102,6 +104,7 @@ fn visit(
     node: &ScanNode,
     siblings: &[ScanNode],
     options: &DetectOptions,
+    outside: &Outside,
     found: &mut Vec<Detection>,
 ) {
     // A directory under no rule's territory: neither it nor anything beneath it
@@ -111,7 +114,7 @@ fn visit(
         return;
     }
 
-    if let Some((rule, part)) = claim(node, siblings, options) {
+    if let Some((rule, part)) = claim(node, siblings, options, outside) {
         found.push(Detection {
             path: node.path.clone(),
             rule,
@@ -122,7 +125,7 @@ fn visit(
     }
 
     for child in &node.children {
-        visit(child, &node.children, options, found);
+        visit(child, &node.children, options, outside, found);
     }
 }
 
@@ -139,6 +142,7 @@ fn claim(
     node: &ScanNode,
     siblings: &[ScanNode],
     options: &DetectOptions,
+    outside: &Outside,
 ) -> Option<(String, usize)> {
     let candidate = Candidate::new(node.path.as_path());
     // The predicates live on `Rules` so that `Rules::state` — the colour the TUI
@@ -147,7 +151,8 @@ fn claim(
     let facts = Facts {
         is_dir: node.is_dir,
         modified: node.modified,
-        untouched_inside: &|since| untouched(&node.children, since),
+        contents: &Scanned(node),
+        outside: Some(outside),
         now: options.now,
         any_sibling: &|wanted| any_sibling(siblings, wanted),
     };
@@ -156,7 +161,7 @@ fn claim(
         if options.rules.excluded(index, &candidate) {
             continue;
         }
-        if !options.rules.predicates_hold(index, &facts) {
+        if !options.rules.predicates_hold(index, &node.path, &facts) {
             continue;
         }
 
@@ -166,11 +171,48 @@ fn claim(
     None
 }
 
-/// Is nothing here, at any depth, dated after `since`? No, if a date is missing.
-fn untouched(nodes: &[ScanNode], since: SystemTime) -> bool {
-    nodes
-        .iter()
-        .all(|node| node.modified.is_some_and(|at| at <= since) && untouched(&node.children, since))
+/// What is in a match, from the scan that found it.
+struct Scanned<'a>(&'a ScanNode);
+
+impl Contents for Scanned<'_> {
+    fn untouched(&self, since: SystemTime) -> Option<bool> {
+        untouched(&self.0.children, since)
+    }
+
+    fn allocated(&self) -> Option<u64> {
+        Some(self.0.allocated)
+    }
+
+    fn contains(&self, wanted: PathTest<'_>) -> Option<bool> {
+        Some(any_inside(&self.0.children, &self.0.path, wanted))
+    }
+}
+
+/// Is nothing here, at any depth, dated after `since`? Unknown when a date is
+/// missing and nothing else says no.
+fn untouched(nodes: &[ScanNode], since: SystemTime) -> Option<bool> {
+    let mut answer = Some(true);
+    for node in nodes {
+        for one in [
+            node.modified.map(|at| at <= since),
+            untouched(&node.children, since),
+        ] {
+            match one {
+                Some(true) => {}
+                Some(false) => return one,
+                None => answer = None,
+            }
+        }
+    }
+    answer
+}
+
+fn any_inside(nodes: &[ScanNode], top: &Path, wanted: PathTest<'_>) -> bool {
+    nodes.iter().any(|node| {
+        let inside = node.path.strip_prefix(top);
+        inside.is_ok_and(|inside| wanted(inside, node.is_dir))
+            || any_inside(&node.children, top, wanted)
+    })
 }
 
 /// Is any name in this level accepted by `wanted`?

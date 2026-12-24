@@ -137,6 +137,8 @@ disc-tools/
 │       ├── paths.rs    # the path comparisons that decide what is a candidate
 │       ├── rules.rs    # Part / Rule / Rules — one GlobSet over every part; list order is precedence
 │       ├── detect.rs   # the one pass that applies them
+│       ├── expr/       # `when`: parse.rs (the whole grammar), check.rs (ROWS: what may be
+│       │               #   asked), mod.rs (three-valued tests, what is in a match, Outside)
 │       ├── git.rs      # is there uncommitted work here?
 │       ├── clean.rs    # denylist, tiers, totals → CleanPlan (both sources). Writes nothing
 │       ├── measure.rs  # one subtree's bytes and its claim; reports each directory as it finishes
@@ -201,7 +203,7 @@ formatting lives in `cli/src/render/tree.rs`, since only the renderer needs it
 | `Dropped` / `Why` | `core/src/rules.rs` | What compilation threw away and why. Dropping is silent by design; this is what `--explain` asks |
 | `Source` / `Sources` | `cli/src/args.rs` | Where each shown value came from — flag, file, or default. Recorded by the same function that chooses it |
 | `Rules::state -> State` | `core/src/rules.rs` | Why a row is that colour: `untracked` / `in scope` / `included` / `excluded`. Shares `matching`, `excluded` **and `predicates_hold`** with `detect`, so `included` means exactly "detect would claim this" |
-| `Facts` | `core/src/rules.rs` | What the caller already knows — siblings, mtime, `now` — so the other predicates need no filesystem and no clock. `any_sibling` is a *predicate over names*, not a name: `requires_sibling` is a glob and only `Rules` has it compiled |
+| `Facts` | `core/src/rules.rs` | What the caller knows of a match: siblings, mtime, `now`, its `Contents` (from the scan, from the disk, or `Unseen`) and the `Outside` (free space, repositories), which is `None` where a screen is being painted. `any_sibling` is a *predicate over names*, not a name: only `Rules` has the glob compiled |
 | `DetectOptions` / `Detection` | `core/src/detect.rs` | The pass's input and output. `now` is mandatory, so a rule's `older_than` can never be half-armed |
 | `CleanPlan` / `Candidate` / `Excluded` | `core/src/clean.rs` | Sorted, non-overlapping candidates; refusals carried with a reason; `filtered_out` / `too_small` count the user's own narrowings. `Candidate.tier` is the **rule's** word and `Candidate.purge` is where it actually goes — see the invariant |
 | `CleanOutcome` | `core/src/trash.rs` | `trashed` / `purged` / `failed` — never a `Result`, and the two halves are **never added up by the core**: one figure over both would not say what can be brought back |
@@ -330,6 +332,9 @@ Invariants worth keeping in mind:
 - **The safe-list is data, not code.** Five built-in `Rule`s replace v0.2's four
   hardcoded categories, and a user may edit any of them. **The denylist is the
   one thing no rule, flag or config can reach.**
+- **Every question a part asks is one `expr::Test`**: `requires`, `older-than` and `when`, joined. An
+  answer is `Option<bool>`, unknown survives `not`, and only a plain yes takes a match. A new question is
+  a row in `expr::check::ROWS`. A caller that has not looked says `Unseen`, not "no".
 - **A rule that cannot be expressed matches nothing** — disabled, an unresolvable
   `~`, a non-UTF-8 root. Unknown reads as *no*, never as *any*.
 - **`requires_sibling` is a glob over file names, matched `all`.** Outside Cargo

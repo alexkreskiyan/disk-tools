@@ -24,6 +24,7 @@
 //! `~/Projects` visits 2.3 million of them, so the shape of that struct is not
 //! an aesthetic choice — see its fields.
 
+use crate::expr::{self, Asked, Contents, FreeSpace, Outside, Test, When};
 use crate::paths::is_within;
 use crate::sweep::Sweep;
 use globset::{Candidate, GlobBuilder, GlobSet, GlobSetBuilder};
@@ -155,6 +156,9 @@ pub struct Part {
     /// matches nothing.
     pub older_than: Option<Duration>,
 
+    /// Claim only what this holds of. Beside the keys above, all of them have to.
+    pub when: Option<When>,
+
     /// Do not offer a match smaller than this.
     ///
     /// Applied by [`crate::plan`], **not** here: a `__pycache__` below the
@@ -168,6 +172,27 @@ pub struct Part {
     /// Cargo build directory only; the match still claims the whole of it, so no
     /// later rule gets a say.
     pub sweep: Option<Sweep>,
+}
+
+impl Part {
+    /// Everything asked of a match beyond the globs, as one expression: the
+    /// shorthand keys written out, and `when`. `None` when nothing is asked.
+    pub fn condition(&self) -> Option<String> {
+        let mut said: Vec<String> = self
+            .requires
+            .iter()
+            .map(|it| expr::beside_text(it))
+            .collect();
+        let subject = if self.includes.iter().any(|it| it.ends_with('/')) {
+            "dir"
+        } else {
+            "file"
+        };
+        said.extend(self.older_than.map(|age| expr::age_text(subject, age)));
+        said.extend(self.requires_clean_repo.then(|| "git.clean".to_owned()));
+        said.extend(self.when.as_ref().map(|when| when.text().to_owned()));
+        (!said.is_empty()).then(|| said.join(" and "))
+    }
 }
 
 /// One rule: a name, what its claim means, and the parts that make it.
@@ -316,15 +341,12 @@ pub struct Rules {
     /// Which rules this run takes from, per rule. `None` is all of them.
     taken: Option<Vec<bool>>,
 
-    /// Each part's `requires`, compiled, positionally.
-    ///
-    /// Separate matchers rather than one [`GlobSet`], because these are `all`
-    /// and not `any`: two required siblings are two questions, and a set would
-    /// only be able to say that *something* matched.
-    ///
-    /// Nested and usually empty, which costs one `Vec` header per rule — the
-    /// rules are compiled once and there are a handful of them.
-    requires: Vec<Vec<globset::GlobMatcher>>,
+    /// What each part asks beyond its globs, positionally: its `requires`, its
+    /// `older-than` and its `when`, joined. `None` asks nothing.
+    tests: Vec<Option<Test>>,
+
+    /// Where `disk.free` comes from. Without it that is unknown.
+    free: Option<FreeSpace>,
 }
 
 /// Names only — the compiled sets have no useful `Debug`, and a rule list
@@ -418,12 +440,18 @@ impl Rules {
                 // No root prefix: these are matched against a bare file name, not
                 // against a path. `*` therefore cannot reach past the name either,
                 // which is what makes `*.csproj` mean "beside", not "anywhere under".
-                let mut required = Vec::with_capacity(part.requires.len());
+                //
+                // A test for each, because these are `all` and not `any`: two
+                // required siblings are two questions.
+                let mut tests = Vec::new();
                 for pattern in &part.requires {
-                    required.push(compile(&rule.name, pattern, None, pattern)?.compile_matcher());
+                    let wanted = compile(&rule.name, pattern, None, pattern)?;
+                    tests.push(expr::beside(wanted.compile_matcher()));
                 }
+                tests.extend(part.older_than.map(expr::at_least_as_old_as));
+                tests.extend(part.when.as_ref().map(|when| when.test.clone()));
 
-                compiled.requires.push(required);
+                compiled.tests.push(tests.into_iter().reduce(Test::and));
                 compiled.roots.push(root);
                 compiled.owner.push((rule_index, part_index));
             }
@@ -477,6 +505,18 @@ impl Rules {
                 .collect(),
         );
         self
+    }
+
+    /// Say where the free space of a volume is read: the core asks the machine
+    /// for nothing it was not handed.
+    pub fn reading_free_space(mut self, free: FreeSpace) -> Self {
+        self.free = Some(free);
+        self
+    }
+
+    /// The machine as one pass over these rules sees it. Made anew for each pass.
+    pub fn outside(&self) -> Outside {
+        Outside::new(self.free.clone())
     }
 
     /// Is this run taking what the rule at this position claims?
@@ -593,7 +633,9 @@ impl Rules {
         let candidate = Candidate::new(path);
         self.matching(&candidate, facts.is_dir)
             .into_iter()
-            .find(|&part| !self.excluded(part, &candidate) && self.predicates_hold(part, facts))
+            .find(|&part| {
+                !self.excluded(part, &candidate) && self.predicates_hold(part, path, facts)
+            })
     }
 
     /// The compiled part itself — where every predicate that decided the match
@@ -685,35 +727,31 @@ impl Rules {
     ///
     /// Shared with [`detect`](crate::detect) rather than duplicated, so a colour
     /// on screen and a candidate in a plan cannot come to different conclusions
-    /// about the same directory. Every predicate here is answered from facts the
-    /// caller already has: `requires_sibling` from the directory listing it just
-    /// read, `older_than` from the dates of the entry and of what is in it.
-    /// Nothing here touches the filesystem.
+    /// about the same directory. What is asked goes to `facts`, so what an answer
+    /// costs is the caller's choice: one that has not looked says it does not
+    /// know, and unknown is a no.
     ///
     /// `requires_clean_repo` is **not** among them. It is not a question about
     /// whether a rule claims a path — `detect` claims it either way — but about
     /// whether `clean` will act on the claim, and answering it costs a git
     /// probe per repository.
-    pub(crate) fn predicates_hold(&self, index: usize, facts: &Facts<'_>) -> bool {
-        // `all`, so two required siblings are two questions: each pattern has to
-        // find something of its own.
-        if !self.requires[index]
-            .iter()
-            .all(|wanted| (facts.any_sibling)(&|name| wanted.is_match(name)))
-        {
-            return false;
-        }
-        !self
-            .part_at(index)
-            .older_than
-            .is_some_and(|older_than| !is_older(facts, older_than))
+    pub(crate) fn predicates_hold(&self, index: usize, path: &Path, facts: &Facts<'_>) -> bool {
+        self.tests[index]
+            .as_ref()
+            .is_none_or(|test| test.holds(&Asked { path, facts }))
     }
 
-    /// Does any part in force ask how old a match is?
+    /// Does any part in force ask more than a listing answers: what is in a
+    /// match, or something of its volume or repository?
     ///
-    /// For a caller that would have to walk a directory to answer.
-    pub fn wants_age(&self) -> bool {
-        (0..self.owner.len()).any(|part| self.part_at(part).older_than.is_some())
+    /// For a caller that would have to go and look.
+    pub fn wants_more_than_a_listing(&self) -> bool {
+        self.reads() > expr::LISTING
+    }
+
+    fn reads(&self) -> expr::Reads {
+        let tests = self.tests.iter().flatten();
+        tests.fold(expr::NOTHING, |all, test| all | test.reads)
     }
 
     /// Does any rule in force ask about the names beside a path?
@@ -722,7 +760,7 @@ impl Rules {
     /// sets never ask, and a listing read to answer a question nobody posed is
     /// a listing read for nothing.
     pub fn wants_siblings(&self) -> bool {
-        self.requires.iter().any(|wanted| !wanted.is_empty())
+        self.reads() & expr::LISTING != 0
     }
 
     /// What the rules say about one path, for showing rather than for deciding.
@@ -753,7 +791,7 @@ impl Rules {
                 declined = true;
                 continue;
             }
-            if self.predicates_hold(*index, facts) {
+            if self.predicates_hold(*index, path, facts) {
                 return State::Included;
             }
             // A glob matched but a predicate did not — a `target/` with no
@@ -799,13 +837,14 @@ pub struct Facts<'a> {
     /// The entry's own date.
     pub modified: Option<SystemTime>,
 
-    /// Is nothing inside this directory dated after that moment?
-    ///
-    /// Asked of a directory alone, and only when its own date is old enough:
-    /// that one moves when an entry directly in it comes or goes, and a file
-    /// rewritten every hour deeper down leaves it as it was. A caller that cannot
-    /// tell says no, since an age nobody knows matches nothing.
-    pub untouched_inside: &'a dyn Fn(SystemTime) -> bool,
+    /// What is in it. Asked for its dates only when its own is old enough: that
+    /// one moves when an entry directly in it comes or goes, and a file rewritten
+    /// every hour deeper down leaves it as it was.
+    pub contents: &'a dyn Contents,
+
+    /// Its volume and repository, or `None` where they are not to be asked: a
+    /// screen being painted does not wait for `git status`.
+    pub outside: Option<&'a Outside>,
 
     /// Supplied by the caller — this crate reads no clock.
     pub now: SystemTime,
@@ -823,23 +862,6 @@ pub type NameTest<'a> = &'a dyn Fn(&OsStr) -> bool;
 
 /// The caller's listing, asked a question it did not have to know in advance.
 pub type AnySibling<'a> = &'a dyn Fn(NameTest<'_>) -> bool;
-
-/// Has this been untouched for at least `older_than`?
-///
-/// A directory is as old as the newest thing in it, itself included.
-fn is_older(facts: &Facts<'_>, older_than: Duration) -> bool {
-    // Absence of evidence is not evidence of age. Every entry on a filesystem
-    // that reports no timestamp would otherwise become a deletion candidate.
-    let Some(modified) = facts.modified else {
-        return false;
-    };
-    let Some(threshold) = facts.now.checked_sub(older_than) else {
-        return false;
-    };
-
-    // "Older or exactly equal" — the boundary is inclusive.
-    modified <= threshold && (!facts.is_dir || (facts.untouched_inside)(threshold))
-}
 
 /// What the rules say about a path.
 ///
@@ -1044,7 +1066,16 @@ fn compile(
         None => bare.to_owned(),
     };
 
-    GlobBuilder::new(&pattern)
+    glob(&pattern).map_err(|message| RuleError {
+        rule: rule.to_owned(),
+        pattern: original.to_owned(),
+        message,
+    })
+}
+
+/// The one reading of a pattern, for a rule's globs and for those in its `when`.
+pub(crate) fn glob(pattern: &str) -> Result<globset::Glob, String> {
+    GlobBuilder::new(pattern)
         // The same rule `paths::eq_os` follows: the filesystem is
         // case-insensitive on Windows and may not be anywhere else, and folding
         // where it does not would put a directory the user never named up for
@@ -1057,11 +1088,7 @@ fn compile(
         // directory" inexpressible: `parent/*/` claimed grandchildren too.
         .literal_separator(true)
         .build()
-        .map_err(|err| RuleError {
-            rule: rule.to_owned(),
-            pattern: original.to_owned(),
-            message: err.to_string(),
-        })
+        .map_err(|err| err.to_string())
 }
 
 #[cfg(test)]
@@ -1099,7 +1126,8 @@ mod tests {
         rules.state(
             Path::new(path),
             &Facts {
-                untouched_inside: &|_| false,
+                contents: &crate::expr::Unseen,
+                outside: None,
                 is_dir,
                 modified: None,
                 now: now(),
@@ -1113,7 +1141,8 @@ mod tests {
         rules.state(
             Path::new(path),
             &Facts {
-                untouched_inside: &|_| false,
+                contents: &crate::expr::Unseen,
+                outside: None,
                 is_dir: true,
                 modified: None,
                 now: now(),
@@ -2099,7 +2128,8 @@ mod tests {
             rules.state(
                 Path::new("/home/me/Downloads/thing.iso"),
                 &Facts {
-                    untouched_inside: &|_| false,
+                    contents: &crate::expr::Unseen,
+                    outside: None,
                     is_dir: false,
                     modified: Some(modified),
                     now: now(),
@@ -2159,20 +2189,31 @@ mod tests {
             base
         };
         let rules = Rules::new(vec![stale], &UserDirs::default()).expect("compiles");
-        assert!(rules.wants_age());
-        assert!(!Rules::builtin(&UserDirs::default()).wants_age());
+        assert!(rules.wants_more_than_a_listing());
+        assert!(!Rules::builtin(&UserDirs::default()).wants_more_than_a_listing());
 
+        struct Inside(bool, bool);
+        impl Contents for Inside {
+            fn untouched(&self, since: SystemTime) -> Option<bool> {
+                assert_eq!(since, now() - 30 * DAY);
+                assert!(self.1, "a walk for a directory known to be fresh");
+                Some(self.0)
+            }
+            fn allocated(&self) -> Option<u64> {
+                panic!("nobody asked for a size")
+            }
+            fn contains(&self, _: expr::PathTest<'_>) -> Option<bool> {
+                panic!("nobody asked what is inside")
+            }
+        }
         let state = |own: u32, untouched: bool| {
             rules.state(
                 Path::new("/p/cache"),
                 &Facts {
                     is_dir: true,
                     modified: Some(now() - own * DAY),
-                    untouched_inside: &|since| {
-                        assert_eq!(since, now() - 30 * DAY);
-                        assert!(own >= 30, "a walk for a directory known to be fresh");
-                        untouched
-                    },
+                    contents: &Inside(untouched, own >= 30),
+                    outside: None,
                     now: now(),
                     any_sibling: &|_| false,
                 },

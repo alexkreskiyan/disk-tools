@@ -26,6 +26,7 @@
 
 use crate::detect::{DetectOptions, detect};
 use crate::dup_rules::DuplicateRules;
+use crate::expr::OneFile;
 use crate::rules::{Facts, Tier};
 use crate::tree::{ScanNode, ScanTree, SkipReason, SkippedEntry};
 use crate::walk::skip_reason;
@@ -431,8 +432,9 @@ fn collect(
     let facts = Facts {
         is_dir: false,
         modified: node.modified,
-        // Never asked: this is a file.
-        untouched_inside: &|_| false,
+        contents: &OneFile(Some(node.allocated)),
+        // A duplicate rule has no `when`, and nothing else asks.
+        outside: None,
         now: options.detect.now,
         any_sibling: &|wanted| {
             siblings

@@ -343,18 +343,20 @@ fn write_rules(title: &str, rules: &Rules, out: &mut String) {
             for (index, part) in rule.parts.iter().enumerate() {
                 let _ = writeln!(
                     out,
-                    "    part {}  root {}  includes {}{}{}{}",
+                    "    part {}  root {}  includes {}{}{}",
                     index + 1,
                     part.root.as_deref().unwrap_or("* (wherever the scan goes)"),
                     part.includes.join(", "),
                     list("  excludes ", &part.excludes),
-                    list("  requires ", &part.requires),
                     if part.min_size > 0 {
                         format!("  min-size {}", size(part.min_size))
                     } else {
                         String::new()
                     },
                 );
+                if let Some(condition) = part.condition() {
+                    let _ = writeln!(out, "      when {condition}");
+                }
                 if let Some(sweep) = &part.sweep {
                     let _ = write!(out, "      sweeps inside it, as a Cargo build directory:");
                     if let Some(unused) = sweep.unused_for {

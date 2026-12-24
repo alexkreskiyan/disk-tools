@@ -623,7 +623,7 @@ fn is_mid_change(path: &Path, part: &Part, repos: &mut HashMap<PathBuf, git::Rep
         .entry(repo.clone())
         .or_insert_with(|| git::state(&repo));
 
-    state == git::RepoState::Dirty
+    state != git::RepoState::Clean
 }
 
 /// Every path that shares an inode with another path in this scan, mapped to
@@ -1012,6 +1012,23 @@ mod tests {
                 dir(&as_str(root.join("target")), vec![]),
             ],
         ))
+    }
+
+    /// Apart from uncommitted work since `git.clean` needs the difference; the
+    /// guard must not start to.
+    #[test]
+    fn a_repository_nobody_can_read_is_guarded_too() {
+        let Some(handle) = repo_fixture(true) else {
+            return;
+        };
+        let root = handle.path();
+        std::fs::remove_dir_all(root.join(".git")).expect("remove");
+        std::fs::write(root.join(".git"), "not a link").expect("write");
+
+        let plan = plan(&repo_tree(root), &opts());
+
+        assert!(!paths(&plan).contains(&root.join("target").as_path()));
+        assert_eq!(plan.excluded[0].reason, ExcludeReason::DirtyRepo);
     }
 
     #[test]
