@@ -2,8 +2,7 @@
 # A version's build published into the studio's Artifact Keeper, as agent-kit publishes its own:
 # `disk-tools/v<version>/` holds every archive, `SHA256SUMS`, `NOTES.md` and the installers, each
 # read back whole and held to its SHA-256; then `index.json` names the version — **last**, so a
-# release is published when the index says so. A rehearsal `vX.Y.Z-rc.N` goes under `prereleases`
-# and is never `latest`; a release also leaves its installers at the set's root.
+# release is published when the index says so. Its installers are left at the set's root too.
 #
 #   ci/publish.sh <tag> [<dist dir>]     # dist: target/dist, as ci/package.sh leaves it
 #
@@ -25,10 +24,8 @@ die() { echo "publish: $*" >&2; exit 1; }
 
 tag="${1:-}"
 dist="${2:-target/dist}"
-[[ "$tag" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]] || die "usage: publish.sh vX.Y.Z[-rc.N] [<dist dir>]"
+[[ "$tag" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || die "usage: publish.sh vX.Y.Z [<dist dir>]"
 version="${tag#v}"
-prerelease=false
-[ -n "${BASH_REMATCH[2]}" ] && prerelease=true
 [ -n "${PACKAGES_TOKEN:-}" ] || die "PACKAGES_TOKEN is not set: the workflow hands over the organisation's token"
 dir="$dist/$tag"
 [ -d "$dir" ] || die "no $dir: run ci/package.sh $tag first"
@@ -139,9 +136,7 @@ case "$status" in
     ;;
   *) die "GET disk-tools/$tag/SHA256SUMS answered $status" ;;
 esac
-if ! $prerelease; then
-  for f in "${installers[@]}"; do replace "$f" "$dir/$f"; done
-fi
+for f in "${installers[@]}"; do replace "$f" "$dir/$f"; done
 
 targets=()
 while read -r _ file; do
@@ -158,15 +153,13 @@ case "$status" in
   *) die "GET index.json answered $status" ;;
 esac
 when="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-jq --arg v "$version" --arg when "$when" --argjson pre "$prerelease" \
+jq --arg v "$version" --arg when "$when" \
   --argjson targets "$(printf '%s\n' "${targets[@]}" | jq -R . | jq -s 'sort')" '
-  def vkey: (.version | split("-")) as $p
-    | ($p[0] | split(".") | map(tonumber))
-      + [if $p[1] then 0 else 1 end, ($p[1] // "rc.0" | ltrimstr("rc.") | tonumber)];
-  (if $pre then "prereleases" else "releases" end) as $k
-  | .releases = (.releases // []) | .prereleases = (.prereleases // [])
-  | .[$k] = ([.[$k][] | select(.version != $v)] + [{version: $v, targets: $targets, published: $when}] | sort_by(vkey))
-  | if (.releases | length) > 0 then .latest = (.releases | last | .version) else del(.latest) end
+  .releases = ([(.releases // [])[] | select(.version != $v)] + [{version: $v, targets: $targets, published: $when}]
+      | sort_by(.version | split(".") | map(tonumber)))
+  | .latest = (.releases | last | .version)
+  # Release candidates were published up to 0.10.0 and are no more.
+  | del(.prereleases)
 ' "$work/index.json" > "$work/index.next.json"
 replace index.json "$work/index.next.json"
-echo "publish: index.json names $version$($prerelease && echo ' (prerelease)' || echo ", latest $(jq -r .latest "$work/index.next.json")")"
+echo "publish: index.json names $version, latest $(jq -r .latest "$work/index.next.json")"

@@ -2,8 +2,7 @@
 
     python3 ci/notes.py <version> [<kb dir>]
 
-`<version>` is `X.Y.Z` or a rehearsal `X.Y.Z-rc.N`, which reads the iteration `X.Y.Z`. The
-iterations are `<kb>/tasks/_iterations.yml` (`ak kb iteration`), a task's iteration and status its
+`<version>` is `X.Y.Z`, the name of the iteration it reads. The iterations are `<kb>/tasks/_iterations.yml` (`ak kb iteration`), a task's iteration and status its
 `task.md` frontmatter. Read with nothing but the standard library: the files are what `ak` writes,
 one `key: value` a line. No iteration of that name is an error — `bump` makes it.
 """

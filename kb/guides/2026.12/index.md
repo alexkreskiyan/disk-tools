@@ -2,4 +2,4 @@
 
 # 2026.12
 
-- [Releasing](2026.12.23-releasing.md) — How a version of disk-tools is opened, rehearsed, merged and published: the release-vX.Y.Z branch, just release::*, the build for six targets and the studio's release set.
+- [Releasing](2026.12.23-releasing.md) — How a version of disk-tools is opened, merged and published: the release-vX.Y.Z branch, just release::*, the build for six targets and the studio's release set.

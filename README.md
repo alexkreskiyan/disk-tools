@@ -1357,7 +1357,7 @@ rather than as ad-hoc commands.
 | `just build` | `cargo build --workspace` |
 | `just run <ARGS>` | `cargo run -p disk-tools -- <ARGS>` |
 | `just build-release` | Optimized build for this machine (`target/release/disk-tools`) |
-| `just release::…` | A version: `bump`, `rc`, `finish`, `tag` — see [Releasing](kb/guides/2026.12/2026.12.23-releasing.md) |
+| `just release::…` | A version: `bump`, `finish`, `tag` — see [Releasing](kb/guides/2026.12/2026.12.23-releasing.md) |
 | `just test` | `cargo test --workspace` |
 | `just fmt` / `just fmt-check` | `cargo fmt --all` / `--check` |
 | `just lint` | Clippy, warnings as errors |

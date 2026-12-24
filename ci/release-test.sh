@@ -125,23 +125,6 @@ git checkout -q main
 refuses "bump: a version still open" "release-v0.2.0 is open" "$RELEASE" bump 0.3.0
 git checkout -q release-v0.2.0
 
-# --- rc ---------------------------------------------------------------------------------
-git checkout -q main
-refuses "rc: off a version's branch" "release-v" "$RELEASE" rc 1
-git checkout -q release-v0.2.0
-refuses "rc: not a number" "N" "$RELEASE" rc x
-# shellcheck disable=SC2016 # the hook's own variables
-printf '#!/bin/sh\nwhile read -r old new ref; do [ "$ref" = refs/tags/v0.2.0-rc.1 ] && exit 1; done; exit 0\n' > "$T/remote.git/hooks/pre-receive"
-chmod +x "$T/remote.git/hooks/pre-receive"
-refuses "rc: the push refused" "push" "$RELEASE" rc 1
-! git rev-parse -q --verify refs/tags/v0.2.0-rc.1 > /dev/null || fail "rc: a local tag left after a refused push"
-rm "$T/remote.git/hooks/pre-receive"
-ok "rc: a refused push leaves no tag"
-"$RELEASE" rc 1 > /dev/null
-git ls-remote --exit-code -q origin refs/tags/v0.2.0-rc.1 > /dev/null || fail "rc: no tag on origin"
-ok "rc: tags the rehearsal"
-refuses "rc: the same one twice" "exists" "$RELEASE" rc 1
-
 # --- finish -----------------------------------------------------------------------------
 echo '{"iterations":[{"number":1,"name":"0.2.0","finished":false,"current":true,"open":0}]}' > "$T/iterations.json"
 head="$(git rev-parse HEAD)"

@@ -1,5 +1,4 @@
-# A version's release, built from its tag: `just release::tag` (the owner) pushes `vX.Y.Z`, a rehearsal
-# `vX.Y.Z-rc.N` may be pushed by my-bot (`just release::rc N`).
+# A version's release, built from its tag: `just release::tag` (the owner) pushes `vX.Y.Z`.
 #
 # One job, once per tag, in the release image (ci/release/):
 # - ci/package.sh: every target through cargo zigbuild, archives, SHA256SUMS, notes, installers;
