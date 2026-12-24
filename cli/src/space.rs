@@ -41,7 +41,7 @@ impl Before {
                 .into_values()
                 .map(|inside| root_of(&inside))
                 .filter_map(|root| {
-                    let free = fs4::available_space(&root).ok()?;
+                    let free = free_on(&root).ok()?;
                     Some((root, free))
                 })
                 .collect(),
@@ -52,7 +52,7 @@ impl Before {
         self.0
             .into_iter()
             .filter_map(|(path, free_before)| {
-                let free_after = fs4::available_space(&path).ok()?;
+                let free_after = free_on(&path).ok()?;
                 Some(Volume {
                     path,
                     free_before,
@@ -61,6 +61,19 @@ impl Before {
             })
             .collect()
     }
+}
+
+/// The free space of the volume `root` is on.
+///
+/// btrfs counts what a removal gave back only when it commits, seconds later, and
+/// would show nothing gained. So on Linux the volume is synced first; where that
+/// fails the figure is read all the same.
+fn free_on(root: &Path) -> std::io::Result<u64> {
+    #[cfg(target_os = "linux")]
+    if let Ok(root) = std::fs::File::open(root) {
+        let _ = rustix::fs::syncfs(&root);
+    }
+    fs4::available_space(root)
 }
 
 /// What tells two volumes apart.
