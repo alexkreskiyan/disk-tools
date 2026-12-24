@@ -534,6 +534,7 @@ dependencies = [
  "fs4",
  "indicatif",
  "ratatui",
+ "rustix",
  "serde",
  "serde_ignored",
  "serde_json",

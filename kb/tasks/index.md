@@ -6,6 +6,7 @@
 - [DT-10-run-release-binaries/](DT-10-run-release-binaries/index.md) — 1 document
 - [DT-11-hidden-directories/](DT-11-hidden-directories/index.md) — 1 document
 - [DT-12-sign-macos/](DT-12-sign-macos/index.md) — 1 document
+- [DT-13-linux-free-space/](DT-13-linux-free-space/index.md) — 2 documents
 - [DT-2-completions/](DT-2-completions/index.md) — 2 documents
 - [DT-3-space-gained/](DT-3-space-gained/index.md) — 2 documents
 - [DT-4-clean-repo-warning/](DT-4-clean-repo-warning/index.md) — 2 documents
