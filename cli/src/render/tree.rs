@@ -196,7 +196,7 @@ fn fraction(size: u64, parent: u64) -> Option<f64> {
     if size == parent {
         return Some(1.0);
     }
-    (parent != 0).then(|| size as f64 / parent as f64)
+    (parent != 0).then_some(size as f64 / parent as f64)
 }
 
 fn size_of(node: &ScanNode, apparent: bool) -> u64 {
