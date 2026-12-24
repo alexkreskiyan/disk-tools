@@ -50,7 +50,7 @@ mod windows_dir;
 
 #[cfg(feature = "duplicates")]
 pub use clean::plan_duplicates;
-pub use clean::{Candidate, CleanOptions, CleanPlan, ExcludeReason, Excluded, Kept, plan};
+pub use clean::{Action, Candidate, CleanOptions, CleanPlan, ExcludeReason, Excluded, Kept, plan};
 pub use detect::{DetectOptions, Detection, detect};
 #[cfg(feature = "duplicates")]
 pub use dup_rules::{DuplicateRule, DuplicateRules, Pool, builtin_duplicate_rules};
@@ -58,7 +58,7 @@ pub use dup_rules::{DuplicateRule, DuplicateRules, Pool, builtin_duplicate_rules
 pub use duplicates::{
     Copy, DuplicateGroup, DuplicateOptions, Duplicates, Hashed, Keep, Searched, duplicates,
 };
-pub use expr::{Contents, ExprError, FreeSpace, OneFile, Outside, PathTest, Unseen, When};
+pub use expr::{Clean, Contents, ExprError, FreeSpace, OneFile, Outside, PathTest, Unseen, When};
 pub use measure::{Claim, Finished, Measured, OnDisk, measure};
 pub use options::ScanOptions;
 pub use rules::{
@@ -66,7 +66,7 @@ pub use rules::{
     age_rule, builtin_rules, user_path,
 };
 pub use size::allocated_size;
-pub use sweep::{Sweep, Swept, SweptEntry};
+pub use sweep::{Builds, Sweep, Swept, SweptEntry};
 #[cfg(feature = "trash")]
 pub use trash::{CleanOutcome, Reclaimed, TrashFailure, apply, move_to_trash, watch};
 pub use tree::{ScanNode, ScanTree, SkipReason, SkippedEntry};

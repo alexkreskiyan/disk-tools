@@ -14,10 +14,11 @@
 //! denylist, the two tiers, `--safe`, and that guard.
 
 use crate::detect::{DetectOptions, detect};
+use crate::expr::Step;
 use crate::git;
 use crate::paths::{is_within, normalize_lexically, under_root};
 use crate::rules::{Part, UserDirs};
-use crate::sweep::{self, Swept};
+use crate::sweep::{self, Swept, SweptEntry};
 use crate::tree::{ScanNode, ScanTree};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -101,11 +102,10 @@ pub struct Candidate {
     /// [`Self::shared`] asks.
     pub allocated: u64,
 
-    /// What goes from inside [`Self::path`], when the rule sweeps it. The path
-    /// itself then stays, and `allocated` is the sum of these.
-    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    /// What is done to it, in order. Empty when it is simply removed.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))]
     #[cfg_attr(feature = "serde", serde(default))]
-    pub swept: Option<Swept>,
+    pub actions: Vec<Action>,
 
     /// The copy kept instead of this one, when this candidate is a duplicate.
     ///
@@ -129,6 +129,25 @@ pub struct Candidate {
     /// the absence of this marker there is **not** evidence of unshared content
     /// (D10) — a report must not imply otherwise.
     pub shared: bool,
+}
+
+/// One thing a rule's `clean` does to a match, worked out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+pub enum Action {
+    /// These go from inside it. The match itself stays, and the candidate's
+    /// `allocated` is the sum of them.
+    Inside(Swept),
+}
+
+impl Candidate {
+    /// What goes from inside, when the candidate itself stays.
+    pub fn inside(&self) -> impl Iterator<Item = &Swept> {
+        self.actions.iter().map(|action| match action {
+            Action::Inside(swept) => swept,
+        })
+    }
 }
 
 /// Why something that matched is not in the plan.
@@ -325,7 +344,7 @@ pub fn plan(tree: &ScanTree, options: &CleanOptions) -> CleanPlan {
     // whose members share a repository would ask the same question repeatedly.
     let mut repos: HashMap<PathBuf, git::RepoState> = HashMap::new();
 
-    for detection in detect(tree, &options.detect) {
+    'matches: for detection in detect(tree, &options.detect) {
         // Before the refusals: a run asked for some of the rules has nothing to
         // say about what the others would have been refused.
         if !options.detect.rules.takes_part(detection.part) {
@@ -357,27 +376,59 @@ pub fn plan(tree: &ScanTree, options: &CleanOptions) -> CleanPlan {
 
         let node = nodes.get(detection.path.as_path()).copied();
         let mut allocated = detection.allocated;
-        let mut swept = None;
+        let mut actions = Vec::new();
         let mut going: Vec<&ScanNode> = node.into_iter().collect();
-        if let Some(sweep) = &part.sweep {
-            let found = node
-                .map(|node| sweep::find(node, sweep, options.detect.now, &sweep::accessed))
-                .unwrap_or_default();
-            unwatched.extend(found.unwatched);
-            // Nothing in it is unused, which is an answer and not a refusal.
-            let Some((found, inside)) = found.going else {
-                continue;
-            };
-            if sweep::hold(&found.locks).is_err() {
-                excluded.push(Excluded {
-                    path: detection.path,
-                    reason: ExcludeReason::InUse,
-                });
+        if let Some(steps) = options.detect.rules.steps_of(detection.part) {
+            let mut swept = Swept::default();
+            going.clear();
+            for step in &steps {
+                let (Some(node), now) = (node, options.detect.now) else {
+                    continue;
+                };
+                match step {
+                    // `steps_of` answers for a match that stays.
+                    Step::Whole => {}
+                    Step::Entries(entries) => going.extend(entries.of(node, now)),
+                    Step::Cargo(sweep) => {
+                        let found = sweep::find(node, sweep, now, &sweep::accessed);
+                        unwatched.extend(found.unwatched);
+                        let Some((found, inside)) = found.going else {
+                            continue;
+                        };
+                        if sweep::hold(&found.locks).is_err() {
+                            excluded.push(Excluded {
+                                path: detection.path,
+                                reason: ExcludeReason::InUse,
+                            });
+                            continue 'matches;
+                        }
+                        swept.builds = found.builds;
+                        swept.locks.extend(found.locks);
+                        going.extend(inside);
+                    }
+                }
+            }
+            // Two actions may name one thing, or one a thing inside the other's.
+            going.sort_by(|a, b| a.path.cmp(&b.path));
+            going.dedup_by(|inner, outer| is_within(&inner.path, &outer.path));
+            // The match was let through; what is in it may still be protected.
+            going.retain(|node| {
+                let protected = is_denied(&node.path, &denied);
+                if protected {
+                    excluded.push(Excluded {
+                        path: node.path.clone(),
+                        reason: ExcludeReason::Denylisted,
+                    });
+                }
+                !protected
+            });
+            // Nothing in it is to go, which is an answer and not a refusal.
+            if going.is_empty() {
                 continue;
             }
-            allocated = found.entries.iter().map(|entry| entry.allocated).sum();
-            swept = Some(found);
-            going = inside;
+            swept.entries = going.iter().map(|node| SweptEntry::of(node)).collect();
+            allocated = swept.entries.iter().map(|entry| entry.allocated).sum();
+            actions.push(Action::Inside(swept));
         }
 
         // The user's own narrowings, all after the refusals above so that a
@@ -422,7 +473,7 @@ pub fn plan(tree: &ScanTree, options: &CleanOptions) -> CleanPlan {
 
         candidates.push(Candidate {
             path: detection.path,
-            swept,
+            actions,
             rule: detection.rule,
             tier,
             // The rule's tier and the flag, resolved once and written down, so
@@ -529,7 +580,7 @@ pub fn plan_duplicates(
                 // above stays what it is, so the confirmation it demands cannot
                 // be cancelled by a flag about where files go.
                 purge: options.purge_all,
-                swept: None,
+                actions: Vec::new(),
                 duplicate_of: Some(Kept {
                     path: group.keeper.clone(),
                     date: group.keeper_date,
@@ -2371,5 +2422,113 @@ mod tests {
                 "both files still there"
             );
         }
+    }
+
+    // ---- what goes from inside -------------------------------------------
+
+    fn thinning(home: &str, includes: &str, actions: &[&str]) -> CleanOptions {
+        let includes = vec![includes.to_owned()];
+        let actions: Vec<_> = actions.iter().map(|it| (*it).to_owned()).collect();
+        let clean = crate::Clean::new(&actions, &includes).expect("compiles");
+        let dirs = UserDirs {
+            home: Some(home.into()),
+            ..UserDirs::default()
+        };
+        with(
+            dirs,
+            vec![Rule {
+                name: "thin".into(),
+                clean: Some(clean),
+                parts: vec![Part {
+                    includes,
+                    ..Part::default()
+                }],
+                ..Rule::default()
+            }],
+        )
+    }
+
+    fn inside(plan: &CleanPlan) -> Vec<String> {
+        let swept = plan.candidates.iter().flat_map(Candidate::inside);
+        swept
+            .flat_map(|swept| &swept.entries)
+            .map(|entry| entry.path.display().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn two_actions_never_count_one_thing_twice() {
+        let tree = tree(dir(
+            "/w",
+            vec![dir(
+                "/w/cache",
+                vec![
+                    dir("/w/cache/a", vec![file("/w/cache/a/x.log", 100)]),
+                    file("/w/cache/b.log", 50),
+                    file("/w/cache/keep", 7),
+                ],
+            )],
+        ));
+        let actions = [
+            r#"remove(entries("**/*.log"))"#,
+            r#"remove(entries("a/"))"#,
+            r#"remove(entries("*.log"))"#,
+        ];
+        let found = plan(&tree, &thinning("/home/me", "**/cache/", &actions));
+
+        assert_eq!(inside(&found), ["/w/cache/a", "/w/cache/b.log"]);
+        assert_eq!(found.candidates[0].allocated, 4096 + 100 + 50);
+        assert_eq!(found.reclaimable, found.candidates[0].allocated);
+
+        // Whole wins over anything taken from inside.
+        let actions = [r#"remove(entries("a/"))"#, "remove(dir)"];
+        let found = plan(&tree, &thinning("/home/me", "**/cache/", &actions));
+        assert_eq!(found.candidates[0].actions, []);
+
+        let nothing = [r#"remove(entries("*.tmp"))"#];
+        let found = plan(&tree, &thinning("/home/me", "**/cache/", &nothing));
+        assert_eq!((found.candidates, found.excluded), (vec![], vec![]));
+    }
+
+    /// `~/Library` is not on the denylist, and something in it is.
+    #[test]
+    fn what_is_protected_stays_when_named_from_above() {
+        let support = "/home/me/Library/Application Support";
+        let tree = tree(dir(
+            "/home/me",
+            vec![dir(
+                "/home/me/Library",
+                vec![dir(support, vec![]), dir("/home/me/Library/Logs", vec![])],
+            )],
+        ));
+        let actions = [r#"remove(entries("*/"))"#];
+        let found = plan(&tree, &thinning("/home/me", "**/Library/", &actions));
+
+        assert_eq!(inside(&found), ["/home/me/Library/Logs"]);
+        assert_eq!(found.excluded.len(), 1);
+        assert_eq!(found.excluded[0].path, Path::new(support));
+        assert_eq!(found.excluded[0].reason, ExcludeReason::Denylisted);
+    }
+
+    /// The browser: it is claimed, it does not go, and no broader rule gets it.
+    #[test]
+    fn a_match_that_stays_is_left_alone_by_who_takes_only_whole_ones() {
+        let cache = vec![dir("/w/cache", vec![file("/w/cache/x", 100)])];
+        let tree = tree(dir("/w", cache));
+        let mut options = thinning("/home/me", "**/cache/", &[r#"remove(entries("*"))"#]);
+        let mut rules = options.detect.rules.to_vec();
+        rules.push(Rule {
+            name: "broad".into(),
+            parts: vec![Part {
+                includes: vec!["**/cache/".into()],
+                ..Part::default()
+            }],
+            ..Rule::default()
+        });
+        options.detect.rules = Rules::new(rules, &UserDirs::default()).expect("compiles");
+        assert_eq!(plan(&tree, &options).candidates[0].rule, "thin");
+
+        options.detect.rules = options.detect.rules.taking_whole();
+        assert_eq!(plan(&tree, &options).candidates, []);
     }
 }

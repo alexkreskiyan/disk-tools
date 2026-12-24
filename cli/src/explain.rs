@@ -357,16 +357,8 @@ fn write_rules(title: &str, rules: &Rules, out: &mut String) {
                 if let Some(condition) = part.condition() {
                     let _ = writeln!(out, "      when {condition}");
                 }
-                if let Some(sweep) = &part.sweep {
-                    let _ = write!(out, "      sweeps inside it, as a Cargo build directory:");
-                    if let Some(unused) = sweep.unused_for {
-                        let days = unused.as_secs() / (24 * 60 * 60);
-                        let _ = write!(out, "  unused for {days}d");
-                    }
-                    if let Some(limit) = sweep.keep_under {
-                        let _ = write!(out, "  down to {}", size(limit));
-                    }
-                    let _ = writeln!(out);
+                for action in rule.actions(part).iter().flatten() {
+                    let _ = writeln!(out, "      clean {action}");
                 }
             }
         }

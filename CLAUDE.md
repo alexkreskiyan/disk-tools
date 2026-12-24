@@ -138,7 +138,7 @@ disc-tools/
 │       ├── rules.rs    # Part / Rule / Rules — one GlobSet over every part; list order is precedence
 │       ├── detect.rs   # the one pass that applies them
 │       ├── expr/       # `when`: parse.rs (the whole grammar), check.rs (ROWS: what may be
-│       │               #   asked), mod.rs (three-valued tests, what is in a match, Outside)
+│       │               #   asked), clean.rs (`clean`: steps, entries), mod.rs (three-valued tests, Outside)
 │       ├── git.rs      # is there uncommitted work here?
 │       ├── clean.rs    # denylist, tiers, totals → CleanPlan (both sources). Writes nothing
 │       ├── measure.rs  # one subtree's bytes and its claim; reports each directory as it finishes
@@ -335,6 +335,11 @@ Invariants worth keeping in mind:
 - **Every question a part asks is one `expr::Test`**: `requires`, `older-than` and `when`, joined. An
   answer is `Option<bool>`, unknown survives `not`, and only a plain yes takes a match. A new question is
   a row in `expr::check::ROWS`. A caller that has not looked says `Unseen`, not "no".
+- **`clean` decides and does nothing.** `plan` works its steps out into `Candidate.actions`, `preview`
+  prints them and `apply` carries them out. Empty means the match goes whole. Entries are collapsed so none
+  is in another, and each is held to the denylist by itself.
+- **The browser takes only whole matches** (`Rules::taking_whole`). A part that leaves its match standing
+  goes on claiming, so no broader rule gets the directory there and not on the command line.
 - **A rule that cannot be expressed matches nothing** — disabled, an unresolvable
   `~`, a non-UTF-8 root. Unknown reads as *no*, never as *any*.
 - **`requires_sibling` is a glob over file names, matched `all`.** Outside Cargo

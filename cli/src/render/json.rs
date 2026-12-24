@@ -189,7 +189,7 @@ mod tests {
             rule: "duplicate".into(),
             tier: Tier::Confirm,
             purge: false,
-            swept: None,
+            actions: Vec::new(),
             duplicate_of: Some(keeper.clone()),
             allocated,
             shared: false,
@@ -304,7 +304,7 @@ mod tests {
             unwatched: Vec::new(),
             candidates: vec![
                 Candidate {
-                    swept: None,
+                    actions: Vec::new(),
                     path: PathBuf::from("/p/node_modules"),
                     rule: "node-modules".into(),
                     tier: Tier::Purge,
@@ -314,7 +314,7 @@ mod tests {
                     shared: false,
                 },
                 Candidate {
-                    swept: None,
+                    actions: Vec::new(),
                     path: PathBuf::from("/p/old.bin"),
                     rule: "old".into(),
                     tier: Tier::Confirm,
@@ -433,6 +433,7 @@ mod tests {
     fn an_outcome_reports_both_halves_and_every_failure() {
         let outcome = CleanOutcome {
             swept: Reclaimed::default(),
+            thinned: Reclaimed::default(),
             trashed: Reclaimed {
                 paths: vec![PathBuf::from("/p/target")],
                 bytes: 2048,

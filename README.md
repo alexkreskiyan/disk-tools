@@ -970,6 +970,45 @@ an earlier one asks about. So `--rule` may find less than its patterns match; `-
 rules are taken from. A name or tag no rule has is an error, exit 2: in a scheduled run a typo must not
 look like a clean disk.
 
+### Taking a part of it: `clean`
+
+Without `clean` a rule removes what it matched. With it the match stays, and what is named goes:
+
+```yaml
+  - name: ide-logs
+    parts:
+      - root: "~/Library/Caches/JetBrains"
+        includes: ["*/"]
+    clean: remove(entries("**/*.log").older(2w))
+
+  - name: old-builds
+    tier: trash
+    parts:
+      - root: "~"
+        includes: ["Builds/"]
+    clean: remove(entries("*/").except(newest=3))
+```
+
+| Expression | Meaning |
+|---|---|
+| `remove(dir)` | the match itself, as without `clean`; `file` in a rule for files |
+| `remove(entries("*/"))` | what is in the match and fits the pattern, relative to it; a trailing `/` means directories alone |
+| `.older(30d)` | of those, the ones nothing was written in for so long |
+| `.except(newest=3)` | all but the three newest |
+| `.except(under=5G)` | all but the newest that fit into this much |
+| `cargo.unused(3d, under=10G)` | what `sweep` does, [below](#thinning-a-build-directory); needs `tier: purge` |
+
+They narrow in the order written: `.older(30d).except(newest=3)` keeps three of the old ones, and
+`.except(newest=3).older(30d)` never touches the three newest of all. An entry is as old as the newest
+thing in it, and one whose date is not known stays.
+
+`clean` is on the rule and holds for all its parts. Several actions are a YAML list. The tier says where
+the entries go, as it does for whole matches, and the denylist holds for each of them. `preview -d 2`
+lists them.
+
+The browser counts and removes whole directories. One that a `clean` leaves standing is not offered there,
+and does not fall to a rule further down either.
+
 ### Thinning a build directory
 
 A `target/` taken whole costs its project a full build, and one left alone only grows. A part with
@@ -1005,7 +1044,9 @@ in use: `unused-for` then reaches `incremental/` alone, and `keep-under` does th
 
 `on-request: true` keeps a rule out of every run that does not ask for it. It is there for two rules
 that want one directory: put the sweep above the rule that takes `target/` whole, and a plain `clean`
-still takes it whole. The browser ignores sweeping parts.
+still takes it whole.
+
+`sweep` is short for `clean: cargo.unused(3d, under=10G)`, for one part.
 
 ### Where duplicates are looked for
 

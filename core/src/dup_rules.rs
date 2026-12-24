@@ -107,6 +107,7 @@ impl DuplicateRules {
         let carried: Vec<Rule> = rules
             .iter()
             .map(|rule| Rule {
+                clean: None,
                 name: rule.name.clone(),
                 tier: rule.tier,
                 enabled: rule.enabled,

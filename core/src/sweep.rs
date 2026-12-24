@@ -42,18 +42,27 @@ pub struct Sweep {
     pub keep_under: Option<u64>,
 }
 
-/// The part of a build directory a plan proposes to remove.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What goes from inside a match, which itself stays.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Swept {
     pub entries: Vec<SweptEntry>,
 
-    /// Units taken, out of how many there are.
-    pub units: usize,
-    pub of: usize,
+    /// Set when it was a Cargo build directory that was swept.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub builds: Option<Builds>,
 
     /// What Cargo holds while it builds here. A removal holds them too.
     pub locks: Vec<PathBuf>,
+}
+
+/// Compilations taken, out of how many there are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Builds {
+    pub taken: usize,
+    pub of: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +70,15 @@ pub struct Swept {
 pub struct SweptEntry {
     pub path: PathBuf,
     pub allocated: u64,
+}
+
+impl SweptEntry {
+    pub(crate) fn of(node: &ScanNode) -> Self {
+        SweptEntry {
+            path: node.path.clone(),
+            allocated: node.allocated,
+        }
+    }
 }
 
 /// How far before its modification time a watched file's access time is put.
@@ -134,18 +152,11 @@ pub(crate) fn find<'a>(
     // simply compiled again.
     let mut nodes: Vec<&ScanNode> = going.into_iter().flat_map(|unit| unit.nodes).collect();
     nodes.sort_by(|a, b| a.path.cmp(&b.path));
-    let entries = nodes
-        .iter()
-        .map(|node| SweptEntry {
-            path: node.path.clone(),
-            allocated: node.allocated,
-        })
-        .collect();
+    let entries = nodes.iter().map(|node| SweptEntry::of(node)).collect();
     let going = (!nodes.is_empty()).then_some((
         Swept {
             entries,
-            units: taken,
-            of,
+            builds: Some(Builds { taken, of }),
             locks,
         },
         nodes,
@@ -524,7 +535,7 @@ mod tests {
         let found = find(&outer, &sweep, now(), &read_today);
         assert_eq!(found.unwatched.len(), 1, "the one read since");
         let (swept, _) = found.going.expect("something");
-        assert_eq!((swept.units, swept.of), (3, 5));
+        assert_eq!(swept.builds, Some(Builds { taken: 3, of: 5 }));
         assert_eq!(swept.locks, [PathBuf::from("/p/target/debug/.cargo-lock")]);
     }
 

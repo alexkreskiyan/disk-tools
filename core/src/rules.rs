@@ -24,7 +24,7 @@
 //! `~/Projects` visits 2.3 million of them, so the shape of that struct is not
 //! an aesthetic choice — see its fields.
 
-use crate::expr::{self, Asked, Contents, FreeSpace, Outside, Test, When};
+use crate::expr::{self, Asked, Clean, Contents, FreeSpace, Outside, Step, Test, When};
 use crate::paths::is_within;
 use crate::sweep::Sweep;
 use globset::{Candidate, GlobBuilder, GlobSet, GlobSetBuilder};
@@ -167,6 +167,7 @@ pub struct Part {
     pub min_size: u64,
 
     /// Take only what is unused inside the match, and leave the match standing.
+    /// Short for a `clean` of `cargo.unused(…)`, for this part alone.
     ///
     /// On the part, like every other narrowing: it decides *what* is taken. For a
     /// Cargo build directory only; the match still claims the whole of it, so no
@@ -195,6 +196,17 @@ impl Part {
     }
 }
 
+impl Rule {
+    /// What is done to a match of this part, as expressions. `None` when it is
+    /// simply removed.
+    pub fn actions(&self, part: &Part) -> Option<Vec<String>> {
+        match &part.sweep {
+            Some(sweep) => Some(vec![expr::sweep_text(sweep)]),
+            None => self.clean.as_ref().map(|clean| clean.texts().to_vec()),
+        }
+    }
+}
+
 /// One rule: a name, what its claim means, and the parts that make it.
 ///
 /// A node is claimed when it satisfies **any** part. The parts carry the
@@ -217,6 +229,9 @@ pub struct Rule {
     /// in both.
     pub on_request: bool,
 
+    /// What is done to a match. `None` removes it, as the tier says.
+    pub clean: Option<Clean>,
+
     /// Satisfying any of them is satisfying the rule.
     pub parts: Vec<Part>,
 }
@@ -228,6 +243,7 @@ impl Default for Rule {
             tier: Tier::default(),
             enabled: true,
             on_request: false,
+            clean: None,
             parts: Vec::new(),
         }
     }
@@ -340,6 +356,9 @@ pub struct Rules {
 
     /// Which rules this run takes from, per rule. `None` is all of them.
     taken: Option<Vec<bool>>,
+
+    /// Take only what goes whole.
+    whole_only: bool,
 
     /// What each part asks beyond its globs, positionally: its `requires`, its
     /// `older-than` and its `when`, joined. `None` asks nothing.
@@ -525,7 +544,25 @@ impl Rules {
     }
 
     pub(crate) fn takes_part(&self, part: usize) -> bool {
-        self.takes(self.owner[part].0)
+        self.takes(self.owner[part].0) && !(self.whole_only && self.steps_of(part).is_some())
+    }
+
+    /// Take only matches that go whole; the parts that leave theirs standing go on
+    /// claiming, as with [`Self::only`].
+    ///
+    /// For the browser, which counts a claimed directory as all its bytes freed.
+    pub fn taking_whole(mut self) -> Self {
+        self.whole_only = true;
+        self
+    }
+
+    /// What this part takes from inside a match, or `None` when it goes whole.
+    pub(crate) fn steps_of(&self, part: usize) -> Option<Vec<Step>> {
+        if let Some(sweep) = &self.part_at(part).sweep {
+            return Some(vec![Step::Cargo(sweep.clone())]);
+        }
+        let clean = self.rule_at(part).clean.as_ref()?;
+        (!clean.takes_all()).then(|| clean.steps.clone())
     }
 
     pub fn get(&self, name: &str) -> Option<&Rule> {
@@ -792,6 +829,10 @@ impl Rules {
                 continue;
             }
             if self.predicates_hold(*index, path, facts) {
+                if !self.takes_part(*index) {
+                    // Claimed, so no later rule gets it, and not for this run.
+                    return State::InScope;
+                }
                 return State::Included;
             }
             // A glob matched but a predicate did not — a `target/` with no

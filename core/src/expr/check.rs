@@ -4,12 +4,14 @@
 //! neither the grammar nor the checker changes. Checking and compiling are one
 //! step, because a value that has its closure has its type.
 
+use super::clean::{Inside, Narrowed, Selection, Step};
 use super::parse::{Arg, ExprError, Kind, Node, Op};
 use super::{
     Ask, Asked, CONTENTS, LISTING, NOTHING, REPOSITORY, Reads, Test, VOLUME, at_least_as_old_as,
     beside, older_than,
 };
 use crate::rules::glob;
+use crate::sweep::Sweep;
 use globset::GlobMatcher;
 use std::ops::Range;
 use std::path::PathBuf;
@@ -24,12 +26,33 @@ pub(super) enum Subject {
 }
 
 impl Subject {
+    pub fn of(includes: &[String], text: &str) -> Result<Self, ExprError> {
+        let directories = includes.iter().filter(|it| it.ends_with('/')).count();
+        match directories {
+            0 => Ok(Subject::File),
+            all if all == includes.len() => Ok(Subject::Dir),
+            _ => Err(ExprError::new(
+                0..text.trim_end().len(),
+                "`includes` names both directories (`…/`) and files here: make two parts of \
+                 them for `when`, two rules for `clean`",
+            )),
+        }
+    }
+
     fn word(self) -> &'static str {
         match self {
             Subject::Dir => "dir",
             Subject::File => "file",
         }
     }
+}
+
+/// Where an expression stands, which decides what it may say.
+#[derive(Clone, Copy)]
+struct Scope {
+    subject: Subject,
+    /// In `clean`, where the match itself is a value and there are actions.
+    acting: bool,
 }
 
 /// A compiled expression, by its type.
@@ -45,6 +68,10 @@ enum Value {
     Literal(String),
     Text(Ask<String>),
     Path(Ask<PathBuf>),
+    /// The match, in `clean`.
+    Itself,
+    Entries(Selection),
+    Action(Step),
 }
 
 impl Value {
@@ -56,6 +83,9 @@ impl Value {
             Value::Duration(_) | Value::Age => "a duration",
             Value::Literal(_) | Value::Text(_) => "a string",
             Value::Path(_) => "a path",
+            Value::Itself => "the match",
+            Value::Entries(_) => "entries",
+            Value::Action(_) => "an action",
         }
     }
 }
@@ -69,6 +99,9 @@ enum On {
     Match,
     Disk,
     Git,
+    /// In `clean` alone, as are the entries below.
+    Cargo,
+    Entries,
     /// `<string>.matches(…)`, and of a path alike.
     Text,
 }
@@ -80,12 +113,77 @@ enum Gives {
     Property(fn() -> Value),
     /// A question with one glob, handed what it was called on.
     Glob(fn(&str, Option<Value>) -> Result<Value, String>),
+    /// Anything else in parentheses, in `clean` alone.
+    Call(fn(Option<Value>, &mut Args<'_>) -> Result<Value, ExprError>),
+}
+
+/// The arguments of a call, taken one by one. What is left over is refused.
+struct Args<'a> {
+    left: Vec<&'a Arg>,
+    call: &'a Node,
+    usage: &'static str,
+    scope: Scope,
+}
+
+impl Args<'_> {
+    /// The next one without a name.
+    fn next(&mut self) -> Result<Option<(Value, Range<usize>)>, ExprError> {
+        self.take(None)
+    }
+
+    fn take(&mut self, name: Option<&str>) -> Result<Option<(Value, Range<usize>)>, ExprError> {
+        let at = |arg: &&Arg| arg.name.as_deref() == name;
+        let Some(found) = self.left.iter().position(at) else {
+            return Ok(None);
+        };
+        let node = &self.left.remove(found).value;
+        Ok(Some((value(node, self.scope)?, node.at.clone())))
+    }
+
+    /// `under=5G` and the like: a size written here.
+    fn size(&mut self, name: &str) -> Result<Option<u64>, ExprError> {
+        let at = self
+            .left
+            .iter()
+            .find(|arg| arg.name.as_deref() == Some(name));
+        let Some(node) = at.map(|arg| &arg.value) else {
+            return Ok(None);
+        };
+        let Kind::Size(bytes) = node.kind else {
+            return Err(ExprError::new(
+                node.at.clone(),
+                format!("`{name}` is a size written here, such as `5G`"),
+            ));
+        };
+        self.take(Some(name))?;
+        Ok(Some(bytes))
+    }
+
+    fn misused(&self) -> ExprError {
+        ExprError::new(self.call.at.clone(), format!("write {}", self.usage))
+    }
 }
 
 struct Row {
     on: On,
     name: &'static str,
     gives: Gives,
+}
+
+impl Row {
+    fn acts(&self) -> bool {
+        matches!(self.on, On::Cargo | On::Entries) || ["remove", "entries"].contains(&self.name)
+    }
+
+    fn usage(&self) -> &'static str {
+        match self.name {
+            "remove" => "`remove(dir)` or `remove(entries(\"…\"))`",
+            "entries" => "`entries(\"…\")`",
+            "older" => "`.older(30d)`",
+            "except" => "`.except(newest=3)` or `.except(under=5G)`",
+            _ => "`cargo.unused(3d)`, `cargo.unused(under=10G)` or both",
+        }
+    }
 }
 
 const ROWS: &[Row] = &[
@@ -151,17 +249,79 @@ const ROWS: &[Row] = &[
         on: On::Nothing,
         name: "contains",
         gives: Gives::Glob(|pattern, _| {
-            let (bare, dir_only) = match pattern.strip_suffix('/') {
-                Some(bare) => (bare, true),
-                None => (pattern, false),
-            };
-            let wanted = matcher(bare)?;
+            let wanted = inside(pattern)?;
             Ok(Value::Bool(Test::new(CONTENTS, move |asked| {
-                asked
-                    .facts
-                    .contents
-                    .contains(&|inside, is_dir| (is_dir || !dir_only) && wanted.is_match(inside))
+                let contents = asked.facts.contents;
+                contents.contains(&|inside, is_dir| wanted.accepts(inside, is_dir))
             })))
+        }),
+    },
+    Row {
+        on: On::Nothing,
+        name: "entries",
+        gives: Gives::Glob(|pattern, _| {
+            Ok(Value::Entries(Selection {
+                wanted: inside(pattern)?,
+                narrowed: Vec::new(),
+            }))
+        }),
+    },
+    Row {
+        on: On::Nothing,
+        name: "remove",
+        gives: Gives::Call(|_, args| match args.next()? {
+            Some((Value::Itself, _)) => Ok(Value::Action(Step::Whole)),
+            Some((Value::Entries(entries), _)) => Ok(Value::Action(Step::Entries(entries))),
+            Some((other, at)) => Err(ExprError::new(
+                at,
+                format!(
+                    "{}; what is removed is the match or `entries(\"…\")` in it",
+                    other.type_name()
+                ),
+            )),
+            None => Err(args.misused()),
+        }),
+    },
+    Row {
+        on: On::Entries,
+        name: "older",
+        gives: Gives::Call(|of, args| match args.next()? {
+            Some((Value::Duration(age), _)) => narrowed(of, Narrowed::Older(age), args),
+            _ => Err(args.misused()),
+        }),
+    },
+    Row {
+        on: On::Entries,
+        name: "except",
+        gives: Gives::Call(|of, args| {
+            if let Some(limit) = args.size("under")? {
+                return narrowed(of, Narrowed::ExceptUnder(limit), args);
+            }
+            match args.take(Some("newest"))? {
+                Some((Value::Integer(count), _)) => {
+                    narrowed(of, Narrowed::ExceptNewest(count), args)
+                }
+                _ => Err(args.misused()),
+            }
+        }),
+    },
+    Row {
+        on: On::Cargo,
+        name: "unused",
+        gives: Gives::Call(|_, args| {
+            let unused_for = match args.next()? {
+                Some((Value::Duration(age), _)) => Some(age),
+                None => None,
+                Some(_) => return Err(args.misused()),
+            };
+            let sweep = Sweep {
+                unused_for,
+                keep_under: args.size("under")?,
+            };
+            if sweep == Sweep::default() {
+                return Err(args.misused());
+            }
+            Ok(Value::Action(Step::Cargo(sweep)))
         }),
     },
     Row {
@@ -203,9 +363,57 @@ fn matcher(pattern: &str) -> Result<GlobMatcher, String> {
     Ok(glob(pattern)?.compile_matcher())
 }
 
+/// A pattern for what is in the match.
+fn inside(pattern: &str) -> Result<Inside, String> {
+    let (bare, dir_only) = match pattern.strip_suffix('/') {
+        Some(bare) => (bare, true),
+        None => (pattern, false),
+    };
+    Ok(Inside {
+        glob: Arc::new(matcher(bare)?),
+        dir_only,
+    })
+}
+
+fn narrowed(of: Option<Value>, by: Narrowed, args: &Args<'_>) -> Result<Value, ExprError> {
+    let Some(Value::Entries(mut entries)) = of else {
+        return Err(args.misused());
+    };
+    entries.narrowed.push(by);
+    Ok(Value::Entries(entries))
+}
+
+/// Check that `node` is an action, and compile it.
+pub(super) fn action(node: &Node, subject: Subject) -> Result<Step, ExprError> {
+    let scope = Scope {
+        subject,
+        acting: true,
+    };
+    match value(node, scope)? {
+        Value::Action(step) => Ok(step),
+        other => Err(ExprError::new(
+            node.at.clone(),
+            format!(
+                "this is {}, and `clean` says what is done: `remove(…)` or `cargo.unused(…)`",
+                other.type_name()
+            ),
+        )),
+    }
+}
+
 /// Check that `node` is a condition, and compile it.
 pub(super) fn condition(node: &Node, subject: Subject) -> Result<Test, ExprError> {
-    match value(node, subject)? {
+    truth(
+        node,
+        Scope {
+            subject,
+            acting: false,
+        },
+    )
+}
+
+fn truth(node: &Node, scope: Scope) -> Result<Test, ExprError> {
+    match value(node, scope)? {
         Value::Bool(test) => Ok(test),
         other => Err(ExprError::new(
             node.at.clone(),
@@ -217,7 +425,7 @@ pub(super) fn condition(node: &Node, subject: Subject) -> Result<Test, ExprError
     }
 }
 
-fn value(node: &Node, subject: Subject) -> Result<Value, ExprError> {
+fn value(node: &Node, scope: Scope) -> Result<Value, ExprError> {
     let refuse = |message: String| Err(ExprError::new(node.at.clone(), message));
     Ok(match &node.kind {
         Kind::Bool(yes) => {
@@ -231,12 +439,15 @@ fn value(node: &Node, subject: Subject) -> Result<Value, ExprError> {
         }
         Kind::Duration(duration) => Value::Duration(*duration),
         Kind::Text(text) => Value::Literal(text.clone()),
-        Kind::Not(inner) => Value::Bool(condition(inner, subject)?.negated()),
-        Kind::And(l, r) => Value::Bool(condition(l, subject)?.and(condition(r, subject)?)),
-        Kind::Or(l, r) => Value::Bool(condition(l, subject)?.or(condition(r, subject)?)),
-        Kind::Compare(op, l, r) => Value::Bool(compare(*op, l, r, subject)?),
+        Kind::Not(inner) => Value::Bool(truth(inner, scope)?.negated()),
+        Kind::And(l, r) => Value::Bool(truth(l, scope)?.and(truth(r, scope)?)),
+        Kind::Or(l, r) => Value::Bool(truth(l, scope)?.or(truth(r, scope)?)),
+        Kind::Compare(op, l, r) => Value::Bool(compare(*op, l, r, scope)?),
         Kind::Name(name) => {
-            if let Some(on) = named(name, subject, &node.at)? {
+            if let Some(on) = named(name, scope, &node.at)? {
+                if on == On::Match && scope.acting {
+                    return Ok(Value::Itself);
+                }
                 let of = names_on(on);
                 return refuse(format!("`{name}` alone is no value; it has {of}"));
             }
@@ -248,31 +459,33 @@ fn value(node: &Node, subject: Subject) -> Result<Value, ExprError> {
                     "`{name}` is called with a pattern: `{name}(\"…\")`"
                 ));
             }
-            return refuse(unknown(name, subject));
+            return refuse(unknown(name, scope));
         }
         Kind::Call(name, args) => {
             let Some(row) = find(On::Nothing, name) else {
-                return refuse(unknown(name, subject));
+                return refuse(unknown(name, scope));
             };
-            if name == "contains" && subject == Subject::File {
+            if ["contains", "entries"].contains(&name.as_str()) && scope.subject == Subject::File {
                 return refuse("the part matches files, and nothing is in a file".into());
             }
-            called(row, None, Some(args), node)?
+            called(row, None, Some(args), node, scope)?
         }
         Kind::Member(of, name, args) => {
             let on = match &of.kind {
-                Kind::Name(of_name) => named(of_name, subject, &of.at)?,
+                Kind::Name(of_name) => named(of_name, scope, &of.at)?,
                 _ => None,
             };
             let (on, of_value, of_type) = match on {
                 Some(on) => (on, None, format!("`{of}`")),
                 None => {
-                    let value = value(of, subject)?;
+                    let value = value(of, scope)?;
                     let type_name = value.type_name();
-                    if !matches!(value, Value::Literal(_) | Value::Text(_) | Value::Path(_)) {
-                        return refuse(format!("{type_name} has nothing to ask with `.`"));
-                    }
-                    (On::Text, Some(value), type_name.to_owned())
+                    let on = match value {
+                        Value::Literal(_) | Value::Text(_) | Value::Path(_) => On::Text,
+                        Value::Entries(_) => On::Entries,
+                        _ => return refuse(format!("{type_name} has nothing to ask with `.`")),
+                    };
+                    (on, Some(value), type_name.to_owned())
                 }
             };
             let Some(row) = find(on, name) else {
@@ -281,7 +494,7 @@ fn value(node: &Node, subject: Subject) -> Result<Value, ExprError> {
                     names_on(on)
                 ));
             };
-            called(row, of_value, args.as_deref(), node)?
+            called(row, of_value, args.as_deref(), node, scope)?
         }
         Kind::List(_) | Kind::Map(_) => {
             return refuse("nothing here takes a list or a map".into());
@@ -294,9 +507,9 @@ fn find(on: On, name: &str) -> Option<&'static Row> {
 }
 
 /// `dir`, `disk` and the like, which hold values and are none.
-fn named(name: &str, subject: Subject, at: &Range<usize>) -> Result<Option<On>, ExprError> {
+fn named(name: &str, scope: Scope, at: &Range<usize>) -> Result<Option<On>, ExprError> {
     Ok(match name {
-        "dir" | "file" if name == subject.word() => Some(On::Match),
+        "dir" | "file" if name == scope.subject.word() => Some(On::Match),
         "dir" => {
             return Err(ExprError::new(
                 at.clone(),
@@ -311,6 +524,7 @@ fn named(name: &str, subject: Subject, at: &Range<usize>) -> Result<Option<On>, 
         }
         "disk" => Some(On::Disk),
         "git" => Some(On::Git),
+        "cargo" if scope.acting => Some(On::Cargo),
         _ => None,
     })
 }
@@ -324,12 +538,18 @@ fn names_on(on: On) -> String {
     names.join(", ")
 }
 
-fn unknown(name: &str, subject: Subject) -> String {
-    format!(
-        "`{name}` is not known; there are `{}`, `disk`, `git`, {}",
-        subject.word(),
-        names_on(On::Nothing)
-    )
+fn unknown(name: &str, scope: Scope) -> String {
+    let functions: Vec<_> = ROWS
+        .iter()
+        .filter(|row| row.on == On::Nothing && row.acts() == scope.acting)
+        .map(|row| format!("`{}`", row.name))
+        .collect();
+    let functions = functions.join(", ");
+    if scope.acting {
+        return format!("`{name}` is not known in `clean`; there are {functions} and `cargo`");
+    }
+    let word = scope.subject.word();
+    format!("`{name}` is not known; there are `{word}`, `disk`, `git`, {functions}")
 }
 
 fn called(
@@ -337,9 +557,14 @@ fn called(
     of: Option<Value>,
     args: Option<&[Arg]>,
     node: &Node,
+    scope: Scope,
 ) -> Result<Value, ExprError> {
     let name = row.name;
     let refuse = |at: &Range<usize>, message: String| Err(ExprError::new(at.clone(), message));
+    if row.acts() && !scope.acting {
+        let message = format!("`{name}` belongs in the rule's `clean`: `when` only asks");
+        return refuse(&node.at, message);
+    }
     match (row.gives, args) {
         (Gives::Property(give), None) => Ok(give()),
         (Gives::Property(_), Some(_)) => {
@@ -357,6 +582,20 @@ fn called(
             };
             build(pattern, of).or_else(|message| refuse(&arg.value.at, message))
         }
+        (Gives::Call(call), args) => {
+            let mut args = Args {
+                left: args.unwrap_or_default().iter().collect(),
+                call: node,
+                usage: row.usage(),
+                scope,
+            };
+            let value = call(of, &mut args)?;
+            if args.left.is_empty() {
+                Ok(value)
+            } else {
+                Err(args.misused())
+            }
+        }
         (Gives::Glob(_), _) => refuse(
             &node.at,
             format!("`{name}` takes one pattern: `{name}(\"…\")`"),
@@ -364,8 +603,8 @@ fn called(
     }
 }
 
-fn compare(op: Op, l: &Node, r: &Node, subject: Subject) -> Result<Test, ExprError> {
-    let (left, right) = (value(l, subject)?, value(r, subject)?);
+fn compare(op: Op, l: &Node, r: &Node, scope: Scope) -> Result<Test, ExprError> {
+    let (left, right) = (value(l, scope)?, value(r, scope)?);
     let ordered = !matches!(op, Op::Equal | Op::Unequal);
     match (left, right) {
         (Value::Integer(a), Value::Integer(b)) => {

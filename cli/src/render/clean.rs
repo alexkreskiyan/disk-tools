@@ -17,7 +17,7 @@
 use super::tree::format_size;
 use crate::args::{Intent, Report, Sort};
 use disk_tools_core::{
-    Candidate, CleanOutcome, CleanPlan, ExcludeReason, Excluded, ScanNode, ScanTree, Tier,
+    Candidate, CleanOutcome, CleanPlan, ExcludeReason, Excluded, ScanNode, ScanTree, Swept, Tier,
 };
 use std::fmt::Write;
 use std::path::Path;
@@ -184,17 +184,20 @@ pub fn render_outcome(outcome: &CleanOutcome, shared_removed: bool) -> String {
         }
     }
 
-    if !outcome.swept.paths.is_empty() {
-        let swept = outcome.swept.paths.len();
-        let noun = if swept == 1 {
-            "directory"
-        } else {
-            "directories"
+    for (gone, how) in [
+        (&outcome.swept, "swept"),
+        (&outcome.thinned, "moved to the trash"),
+    ] {
+        let noun = match gone.paths.len() {
+            0 => continue,
+            1 => "directory",
+            _ => "directories",
         };
         let _ = writeln!(
             out,
-            "  {} of it swept from {swept} {noun}, still in place.",
-            format_size(outcome.swept.bytes)
+            "  {} of it {how} from {} {noun}, still in place.",
+            format_size(gone.bytes),
+            gone.paths.len(),
         );
     }
 
@@ -359,10 +362,7 @@ fn write_candidates(
             tier = fate(candidate.tier, candidate.purge),
             path = candidate.path.display(),
             shared = if candidate.shared { "  (shared)" } else { "" },
-            swept = match &candidate.swept {
-                Some(swept) => format!("  ({} of {} builds in it)", swept.units, swept.of),
-                None => String::new(),
-            },
+            swept = candidate.inside().map(said).collect::<String>(),
             rw = rule_width,
             tw = tier_width,
         );
@@ -373,11 +373,39 @@ fn write_candidates(
         // and no more.
         if depth > 1
             // Its contents mostly stay, and listing them here would say they go.
-            && candidate.swept.is_none()
+            && candidate.actions.is_empty()
             && let Some(node) = find(inside, &candidate.path)
         {
             write_inside(node, depth - 1, 1, sort, out);
         }
+        // A build is hundreds of files under hashes; the entries of any other
+        // rule are what its author has to check.
+        if depth > 1 {
+            for swept in candidate.inside().filter(|swept| swept.builds.is_none()) {
+                write_entries(swept, &candidate.path, sort, out);
+            }
+        }
+    }
+}
+
+/// How much of a candidate that stays is going.
+fn said(swept: &Swept) -> String {
+    match (&swept.builds, swept.entries.len()) {
+        (Some(builds), _) => format!("  ({} of {} builds in it)", builds.taken, builds.of),
+        (None, 1) => "  (1 entry in it)".into(),
+        (None, entries) => format!("  ({entries} entries in it)"),
+    }
+}
+
+fn write_entries(swept: &Swept, top: &Path, sort: Sort, out: &mut String) {
+    let mut entries: Vec<_> = swept.entries.iter().collect();
+    if sort == Sort::Size {
+        entries.sort_by(|a, b| b.allocated.cmp(&a.allocated).then(a.path.cmp(&b.path)));
+    }
+    for entry in entries {
+        let name = entry.path.strip_prefix(top).unwrap_or(&entry.path);
+        let size = format_size(entry.allocated);
+        let _ = writeln!(out, "{size:>8}    {}", name.display());
     }
 }
 
@@ -547,7 +575,7 @@ mod tests {
 
     fn candidate(path: &str, rule: &str, tier: Tier, allocated: u64) -> Candidate {
         Candidate {
-            swept: None,
+            actions: Vec::new(),
             path: PathBuf::from(path),
             rule: rule.into(),
             tier,
@@ -1090,6 +1118,7 @@ mod outcome_tests {
     fn a_complete_run_states_what_it_freed() {
         let outcome = CleanOutcome {
             swept: Reclaimed::default(),
+            thinned: Reclaimed::default(),
             trashed: Reclaimed {
                 paths: vec![PathBuf::from("/p/node_modules")],
                 bytes: 2048,
@@ -1115,6 +1144,7 @@ mod outcome_tests {
     fn a_run_that_removed_nothing_promises_nothing() {
         let outcome = CleanOutcome {
             swept: Reclaimed::default(),
+            thinned: Reclaimed::default(),
             trashed: Reclaimed {
                 paths: Vec::new(),
                 bytes: 0,
@@ -1140,6 +1170,7 @@ mod outcome_tests {
     fn a_partial_run_says_which_items_are_recoverable() {
         let outcome = CleanOutcome {
             swept: Reclaimed::default(),
+            thinned: Reclaimed::default(),
             trashed: Reclaimed {
                 paths: vec![PathBuf::from("/p/gone")],
                 bytes: 1024,
@@ -1168,6 +1199,7 @@ mod outcome_tests {
     fn a_shared_removal_reports_the_freed_total_as_an_upper_bound() {
         let outcome = CleanOutcome {
             swept: Reclaimed::default(),
+            thinned: Reclaimed::default(),
             trashed: Reclaimed {
                 paths: vec![PathBuf::from("/p/node_modules")],
                 bytes: 4096,
@@ -1191,6 +1223,7 @@ mod outcome_tests {
     fn counts_are_singular_where_they_should_be() {
         let outcome = CleanOutcome {
             swept: Reclaimed::default(),
+            thinned: Reclaimed::default(),
             trashed: Reclaimed {
                 paths: Vec::new(),
                 bytes: 0,
@@ -1215,7 +1248,7 @@ mod intent_tests {
         CleanPlan {
             unwatched: Vec::new(),
             candidates: vec![Candidate {
-                swept: None,
+                actions: Vec::new(),
                 path: PathBuf::from("/p/node_modules"),
                 rule: "node-modules".into(),
                 tier: Tier::Trash,
@@ -1281,6 +1314,7 @@ mod purge_tests {
     fn partial() -> CleanOutcome {
         CleanOutcome {
             swept: Reclaimed::default(),
+            thinned: Reclaimed::default(),
             trashed: Reclaimed {
                 paths: vec![PathBuf::from("/p/gone")],
                 bytes: 1024,
@@ -1300,6 +1334,7 @@ mod purge_tests {
     fn a_purged_run_never_claims_anything_can_be_put_back() {
         let purged = CleanOutcome {
             swept: Reclaimed::default(),
+            thinned: Reclaimed::default(),
             purged: partial().trashed,
             trashed: Reclaimed::default(),
             failed: partial().failed,
@@ -1340,7 +1375,7 @@ mod min_size_tests {
         let mut plan = CleanPlan {
             unwatched: Vec::new(),
             candidates: vec![Candidate {
-                swept: None,
+                actions: Vec::new(),
                 path: PathBuf::from("/p/node_modules"),
                 rule: "node-modules".into(),
                 tier: Tier::Trash,

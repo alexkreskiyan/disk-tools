@@ -2707,3 +2707,75 @@ fn a_when_that_makes_no_sense_stops_before_anything_is_walked() {
         "{said}"
     );
 }
+
+// ---- clean -------------------------------------------------------------------
+
+#[test]
+fn a_clean_keeps_the_newest_and_the_directory() {
+    use std::time::Duration;
+    let home = isolated();
+    let root = tempfile::tempdir().expect("tempdir");
+    let ide = root.path().join("ide");
+    for (version, days) in [("v1", 30), ("v2", 20), ("v3", 10)] {
+        std::fs::create_dir_all(ide.join(version)).expect("mkdir");
+        let file = ide.join(version).join("blob");
+        std::fs::write(&file, vec![b'x'; 5000]).expect("write");
+        let old = std::time::SystemTime::now() - Duration::from_secs(days * 86400);
+        let file = std::fs::File::options()
+            .write(true)
+            .open(file)
+            .expect("open");
+        file.set_modified(old).expect("date");
+        #[cfg(unix)]
+        std::fs::File::open(ide.join(version))
+            .and_then(|dir| dir.set_modified(old))
+            .expect("date");
+        #[cfg(windows)]
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let config = home.path().join("clean.yml");
+    std::fs::write(
+        &config,
+        r#"
+clean-rules:
+  - name: versions
+    tier: purge
+    parts:
+      - root: "*"
+        includes: ["**/ide/"]
+    clean: remove(entries("*/").except(newest=1))
+"#,
+    )
+    .expect("write");
+    let said = |args: &[&str]| {
+        let config = config.to_str().expect("utf-8");
+        let root = root.path().to_str().expect("utf-8");
+        let args = [args, &["--config", config, root]].concat();
+        let output = spawn(&args, home.path()).output().expect("run");
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).expect("utf-8")
+    };
+
+    let explained = said(&["clean", "--explain"]);
+    let action = r#"clean remove(entries("*/").except(newest=1))"#;
+    assert!(explained.contains(action), "{explained}");
+
+    let shown = said(&["preview", "-d", "2"]);
+    assert!(shown.contains("(2 entries in it)"), "{shown}");
+    assert!(
+        shown.contains("    v1\n") && shown.contains("    v2\n"),
+        "{shown}"
+    );
+    assert!(!shown.contains("    v3\n"), "{shown}");
+
+    let json: serde_json::Value =
+        serde_json::from_str(&said(&["preview", "--json"])).expect("json");
+    let entries = &json["candidates"][0]["actions"][0]["inside"]["entries"];
+    assert_eq!(entries.as_array().map(Vec::len), Some(2), "{json}");
+
+    let done = said(&["clean"]);
+    assert!(done.contains("from 1 directory, still in place"), "{done}");
+    assert!(ide.join("v3").exists());
+    assert!(!ide.join("v1").exists() && !ide.join("v2").exists());
+    assert!(said(&["clean"]).contains("Nothing to clean"));
+}

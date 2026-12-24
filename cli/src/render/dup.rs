@@ -369,7 +369,7 @@ mod tests {
             rule: "everywhere".into(),
             tier: Tier::Confirm,
             purge: false,
-            swept: None,
+            actions: Vec::new(),
             duplicate_of: Some(kept.clone()),
             allocated,
             shared: false,
