@@ -32,6 +32,8 @@ fn spawn(args: &[&str], home: &Path) -> Command {
         .env("USERPROFILE", home)
         .env_remove("LOCALAPPDATA")
         .env_remove("APPDATA")
+        // The lock of a `clean`, which is one for each home.
+        .env_remove("XDG_STATE_HOME")
         .args(args);
     command
 }
@@ -2884,4 +2886,83 @@ fn a_command_waits_for_a_yes_and_its_failure_is_the_runs() {
     assert!(said.contains("Failed: each: sh -c"), "{said}");
     assert!(said.contains("Skipped: absent:"), "{said}");
     assert!(said.contains("Ran 1 command."), "{said}");
+}
+
+// ---- unattended ----------------------------------------------------------------
+
+#[test]
+fn quiet_is_one_line_and_what_went_wrong() {
+    let home = isolated();
+    let dir = cleanable_dir();
+    let run = |args: &[&str]| {
+        let args = [args, &[dir.path().to_str().expect("utf-8")]].concat();
+        let output = spawn(&args, home.path()).output().expect("run");
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        (
+            output.status.code(),
+            text(&output.stdout),
+            text(&output.stderr),
+        )
+    };
+
+    let (code, said, beside) = run(&["preview", "-q"]);
+    assert_eq!((code, said.lines().count()), (Some(0), 1), "{said}");
+    assert!(said.contains("Z preview: would remove 1, "), "{said}");
+    assert_eq!(beside, "");
+
+    let (code, said, beside) = run(&["clean", "--quiet", "--purge"]);
+    assert_eq!((code, said.lines().count()), (Some(0), 1), "{said}");
+    assert!(said.contains("Z clean: removed 1, "), "{said}");
+    assert!(said.contains("free on "), "{said}");
+    assert_eq!(beside, "");
+
+    // Nothing to do is a line too: a log with a gap says the run never was.
+    let (code, said, _) = run(&["clean", "-q"]);
+    assert_eq!(code, Some(0));
+    assert!(said.contains("Z clean: removed 0, "), "{said}");
+
+    let mixed = mixed_tiers_dir();
+    let args = ["clean", "-q", "--older-than", "1d"];
+    let args = [&args[..], &[mixed.path().to_str().expect("utf-8")]].concat();
+    let refused = spawn(&args, home.path()).output().expect("run");
+    assert_eq!(refused.status.code(), Some(2));
+    let said = String::from_utf8_lossy(&refused.stdout);
+    assert!(said.contains("Z clean: refused, "), "{said}");
+}
+
+/// One `clean` is held up by its command while another starts.
+#[cfg(unix)]
+#[test]
+fn a_second_clean_leaves_the_first_alone() {
+    let home = isolated();
+    std::fs::create_dir_all(home.path().join("tree")).expect("mkdir");
+    let config = home.path().join("lock.yml");
+    let rule = r#"
+clean-rules:
+  - name: slow
+    tier: purge
+    clean: run("sh", "-c", "touch began; while [ ! -e go ]; do sleep 0.05; done", in=path("~/tree"), timeout=1min)
+"#;
+    std::fs::write(&config, rule).expect("write");
+    let args = ["clean", "--config", config.to_str().expect("utf-8")];
+    let mut first = spawn(&args, home.path()).spawn().expect("start");
+    let began = home.path().join("tree/began");
+    for _ in 0..200 {
+        if began.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
+    let second = spawn(&args, home.path()).output().expect("run");
+    let looking = ["preview", "--config", args[2]];
+    let preview = spawn(&looking, home.path()).output().expect("run");
+    std::fs::write(home.path().join("tree/go"), "").expect("write");
+    let first = first.wait().expect("wait");
+
+    assert!(began.exists() && first.success());
+    assert_eq!(second.status.code(), Some(2));
+    let said = String::from_utf8_lossy(&second.stderr);
+    assert!(said.contains("another `clean` is running"), "{said}");
+    assert!(preview.status.success(), "looking takes no lock");
 }

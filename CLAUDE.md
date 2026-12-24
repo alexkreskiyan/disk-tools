@@ -162,6 +162,7 @@ disc-tools/
 │   │   │   ├── measure.rs  # the sizing worker, its queue and its session cache
 │   │   │   └── removal.rs  # `D`: plan on a worker, ask, remove on a worker, say
 │   │   │                   #   only what is true while it runs
+│   │   ├── lock.rs     # one `clean` at a time
 │   │   ├── run.rs      # starts the commands of a `clean`: if_ok, timeout, how it ended
 │   │   ├── space.rs    # free space of each volume, before and after a removal
 │   │   ├── env.rs      # UserDirs + XDG from the environment — what the core refuses
@@ -169,6 +170,7 @@ disc-tools/
 │   │       ├── mod.rs
 │   │       ├── tree.rs     # dust-style tree, parent-relative bars
 │   │       ├── dup.rs      # the duplicate report: groups, keep/remove, the basis, the pools
+│   │       ├── line.rs     # --quiet: one line for a log
 │   │       ├── json.rs     # --json: the tree, a plan, or an outcome — raw byte counts
 │   │       ├── clean.rs    # the plan by depth, and what a removal did
 │   │       └── skipped.rs  # skipped-entries summary (capped at 10)

@@ -645,6 +645,7 @@ fn listed() -> Report {
         depth: 1,
         sort: Sort::Name,
         json: false,
+        quiet: false,
     }
 }
 
@@ -709,6 +710,7 @@ mod tests {
             depth,
             sort,
             json: false,
+            quiet: false,
         }
     }
 

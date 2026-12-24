@@ -408,6 +408,7 @@ mod tests {
             depth,
             sort,
             json: false,
+            quiet: false,
         }
     }
 

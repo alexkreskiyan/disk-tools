@@ -1054,6 +1054,37 @@ but what a command deletes by itself disk-tools cannot know.
 
 A scheduled run has a short `PATH`: give the program as `path("~/.cargo/bin/cargo")` there.
 
+### On a schedule
+
+```bash
+disk-tools clean --tag nightly --quiet
+```
+
+`--quiet` prints one line, for a log:
+
+```
+2026-12-24T00:00:41Z clean: removed 12, 3.4G, 1 run, 1 skipped, 2 not touched, free on / 45.2G (+3.1G)
+```
+
+What is zero is left out, but there is a line even when nothing went. What failed or was skipped is named
+on stderr, where the commands of a `run` print too. The time is UTC.
+
+| Exit | Meaning |
+|---|---|
+| 0 | done, or there was nothing to do |
+| 1 | something was not removed, or a command failed |
+| 2 | nothing was removed: a mistake in the file or the flags, something needs `--yes`, or another `clean` is running |
+
+**One `clean` at a time.** The second stops at once. `preview` takes no lock, and neither does removing in
+the browser. The lock is a file in `$XDG_STATE_HOME/disk-tools`, else `~/.local/state/disk-tools`
+(`%LOCALAPPDATA%\disk-tools` on Windows); a run that was killed does not leave it held.
+
+launchd starts it with `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, where neither Homebrew's programs nor Docker
+are: a `run` of theirs is then skipped as not installed. Set `PATH` in the job's `EnvironmentVariables`, or
+name the program in full.
+
+"unreadable" in the line on macOS usually means that the scheduler has no Full Disk Access.
+
 ### Thinning a build directory
 
 A `target/` taken whole costs its project a full build, and one left alone only grows. A part with

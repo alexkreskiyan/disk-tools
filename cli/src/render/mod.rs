@@ -6,6 +6,7 @@
 pub mod clean;
 pub mod dup;
 pub mod json;
+pub mod line;
 pub mod skipped;
 pub mod tree;
 
