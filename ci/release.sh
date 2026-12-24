@@ -8,8 +8,6 @@
 #                               the kb iteration, a draft change request into main; the first
 #                               version also switches the ak profile's merge methods. The owner's:
 #                               only owners push `release-v*`.
-#   release.sh rc N             tag the version's branch head `vX.Y.Z-rc.N`: a rehearsal of the
-#                               release, published as a prerelease. my-bot may.
 #   release.sh finish           the version's change request marked ready once nothing is left
 #                               open into the branch or planned into its iteration and CI is
 #                               green on the very commit; merged by the owner, fast-forward only.
@@ -165,20 +163,6 @@ bump() {
   echo "opened $branch: task branches start from it, their change requests target it"
 }
 
-rc() {
-  local n="${1:-}"
-  [[ "$n" =~ ^[0-9]+$ ]] || die "usage: release.sh rc N"
-  local version branch
-  version="$(on_version_branch)"
-  branch="release-v$version"
-  clean
-  level_with "$branch"
-  local tag="v$version-rc.$n"
-  tag_free "$tag"
-  push_tag "$tag" "Rehearsal $tag"
-  echo "tagged $tag: CI publishes it as a prerelease"
-}
-
 finish() {
   local version branch
   version="$(on_version_branch)"
@@ -244,9 +228,8 @@ source_check() {
 
 case "${1:-}" in
   bump) bump "${2:-}" ;;
-  rc) rc "${2:-}" ;;
   finish) finish ;;
   release) release ;;
   source) source_check "${2:-}" "${3:-}" ;;
-  *) die "usage: release.sh bump X.Y.Z | rc N | finish | release | source BASE HEAD" ;;
+  *) die "usage: release.sh bump X.Y.Z | finish | release | source BASE HEAD" ;;
 esac

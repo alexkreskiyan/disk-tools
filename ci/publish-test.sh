@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests of the release's last steps on a stand-in for the studio's set (ci/fake-set.py): the notes
 # from the kb (ci/notes.py), the publish (ci/publish.sh) and the installer (install.sh). The build
-# itself (ci/package.sh, zig) is CI's, rehearsed on a `-rc` tag.
+# itself (ci/package.sh, zig) is CI's.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -47,9 +47,6 @@ notes="$(python3 "$ROOT/ci/notes.py" 0.1.0 "$T/kb")"
 [[ "$notes" == *"- DT-1 — Первая: с кавычками \"внутри\""* ]] || fail "notes: the done task missing: $notes"
 [[ "$notes" != *"DT-2"* && "$notes" != *"DT-3"* && "$notes" != *"DT-4"* ]] || fail "notes: tasks of elsewhere: $notes"
 ok "notes: the done tasks of the version's iteration"
-notes="$(python3 "$ROOT/ci/notes.py" 0.1.0-rc.2 "$T/kb")"
-[[ "$notes" == *"# disk-tools v0.1.0-rc.2"* && "$notes" == *"DT-1"* ]] || fail "notes: a rehearsal reads its version's iteration: $notes"
-ok "notes: a rehearsal reads its version's iteration"
 refuses "notes: no iteration of the version" "no iteration" python3 "$ROOT/ci/notes.py" 0.9.0 "$T/kb"
 
 # --- the set ----------------------------------------------------------------------------
@@ -81,52 +78,51 @@ dist() { # dist <version> <marker>
 }
 
 # --- publish ----------------------------------------------------------------------------
-dist 0.1.0-rc.1 one
-PACKAGES_TOKEN="" refuses "publish: no token" "PACKAGES_TOKEN" "$ROOT/ci/publish.sh" v0.1.0-rc.1 "$T/dist"
+dist 0.0.1 one
+PACKAGES_TOKEN="" refuses "publish: no token" "PACKAGES_TOKEN" "$ROOT/ci/publish.sh" v0.0.1 "$T/dist"
 refuses "publish: not a tag of a version" "vX.Y.Z" "$ROOT/ci/publish.sh" 0.1.0 "$T/dist"
 
-echo "PUT disk-tools/v0.1.0-rc.1/SHA256SUMS 503" > "$T/set/fail"
-"$ROOT/ci/publish.sh" v0.1.0-rc.1 "$T/dist" > /dev/null
-for f in disk-tools-v0.1.0-rc.1-{aarch64-apple-darwin.tar.gz,x86_64-unknown-linux-gnu.tar.gz,x86_64-pc-windows-gnu.zip} SHA256SUMS NOTES.md install.sh install.ps1; do
-  held "disk-tools/v0.1.0-rc.1/$f" || fail "publish: $f not in the set"
+echo "PUT disk-tools/v0.0.1/SHA256SUMS 503" > "$T/set/fail"
+"$ROOT/ci/publish.sh" v0.0.1 "$T/dist" > /dev/null
+for f in disk-tools-v0.0.1-{aarch64-apple-darwin.tar.gz,x86_64-unknown-linux-gnu.tar.gz,x86_64-pc-windows-gnu.zip} SHA256SUMS NOTES.md install.sh install.ps1; do
+  held "disk-tools/v0.0.1/$f" || fail "publish: $f not in the set"
 done
 held index.json || fail "publish: no index.json"
-[ "$(jq -r '.prereleases[0].version' "$T/set/files/index.json")" = 0.1.0-rc.1 ] || fail "publish: the rehearsal not under prereleases"
-[ "$(jq -r '.prereleases[0].targets | join(",")' "$T/set/files/index.json")" = aarch64-apple-darwin,x86_64-pc-windows-gnu,x86_64-unknown-linux-gnu ] \
+[ "$(jq -r '.releases[0].version' "$T/set/files/index.json")" = 0.0.1 ] || fail "publish: the release not in the index"
+[ "$(jq -r '.releases[0].targets | join(",")' "$T/set/files/index.json")" = aarch64-apple-darwin,x86_64-pc-windows-gnu,x86_64-unknown-linux-gnu ] \
   || fail "publish: targets: $(cat "$T/set/files/index.json")"
-[ "$(jq -r '.latest // "none"' "$T/set/files/index.json")" = none ] || fail "publish: a rehearsal made latest"
-! held install.sh || fail "publish: a rehearsal left the root installer"
+[ "$(jq -r .latest "$T/set/files/index.json")" = 0.0.1 ] || fail "publish: the first release not latest"
 [ "$(tail -1 "$T/set/requests.log")" = "GET /download/index.json" ] || fail "publish: index.json not read back last"
-ok "publish: a rehearsal, a 503 asked again, the index last"
+ok "publish: a release, a 503 asked again, the index last"
 
 : > "$T/set/requests.log"
-"$ROOT/ci/publish.sh" v0.1.0-rc.1 "$T/dist" > /dev/null
+"$ROOT/ci/publish.sh" v0.0.1 "$T/dist" > /dev/null
 ! grep -q "^PUT /artifacts/disk-tools/" "$T/set/requests.log" || fail "publish: a held file sent again"
 ok "publish: run again, sends nothing it holds"
 
 # A run again builds archives of other bytes. The version the set holds — its SHA256SUMS is there —
 # is adopted: its archives into dist.
-dist 0.1.0-rc.1 other
-"$ROOT/ci/publish.sh" v0.1.0-rc.1 "$T/dist" > /dev/null
-x86=disk-tools-v0.1.0-rc.1-x86_64-unknown-linux-gnu.tar.gz
-[ "$(sha "$T/dist/v0.1.0-rc.1/$x86")" = "$(sha "$T/set/files/disk-tools/v0.1.0-rc.1/$x86")" ] || fail "publish: the held archive not adopted"
-mkdir -p "$T/adopted" && tar -xzf "$T/dist/v0.1.0-rc.1/$x86" -C "$T/adopted"
-[ "$("$T/adopted/disk-tools")" = "disk-tools 0.1.0-rc.1 one" ] || fail "publish: dist holds the rebuilt archive"
+dist 0.0.1 other
+"$ROOT/ci/publish.sh" v0.0.1 "$T/dist" > /dev/null
+x86=disk-tools-v0.0.1-x86_64-unknown-linux-gnu.tar.gz
+[ "$(sha "$T/dist/v0.0.1/$x86")" = "$(sha "$T/set/files/disk-tools/v0.0.1/$x86")" ] || fail "publish: the held archive not adopted"
+mkdir -p "$T/adopted" && tar -xzf "$T/dist/v0.0.1/$x86" -C "$T/adopted"
+[ "$("$T/adopted/disk-tools")" = "disk-tools 0.0.1 one" ] || fail "publish: dist holds the rebuilt archive"
 ok "publish: run again on other bytes, adopts what the set holds"
 
-cp "$T/dist/v0.1.0-rc.1/NOTES.md" "$T/set/files/disk-tools/v0.1.0-rc.1/disk-tools-v0.1.0-rc.1-aarch64-apple-darwin.tar.gz"
-refuses "publish: a held archive its SHA256SUMS does not match" "SHA256SUMS" "$ROOT/ci/publish.sh" v0.1.0-rc.1 "$T/dist"
+cp "$T/dist/v0.0.1/NOTES.md" "$T/set/files/disk-tools/v0.0.1/disk-tools-v0.0.1-aarch64-apple-darwin.tar.gz"
+refuses "publish: a held archive its SHA256SUMS does not match" "SHA256SUMS" "$ROOT/ci/publish.sh" v0.0.1 "$T/dist"
 
 # Archives sent and the job stopped before SHA256SUMS: nothing names them yet, so another build replaces them.
-dist 0.2.0-rc.1 one
-echo "PUT disk-tools/v0.2.0-rc.1/SHA256SUMS 401" > "$T/set/fail"
-refuses "publish: stopped after the archives" "PACKAGES_TOKEN" "$ROOT/ci/publish.sh" v0.2.0-rc.1 "$T/dist"
+dist 0.0.3 one
+echo "PUT disk-tools/v0.0.3/SHA256SUMS 401" > "$T/set/fail"
+refuses "publish: stopped after the archives" "PACKAGES_TOKEN" "$ROOT/ci/publish.sh" v0.0.3 "$T/dist"
 : > "$T/set/fail"
-held disk-tools/v0.2.0-rc.1/disk-tools-v0.2.0-rc.1-x86_64-unknown-linux-gnu.tar.gz || fail "publish: the archives were not sent first"
-dist 0.2.0-rc.1 other
-"$ROOT/ci/publish.sh" v0.2.0-rc.1 "$T/dist" > /dev/null
-x86=disk-tools-v0.2.0-rc.1-x86_64-unknown-linux-gnu.tar.gz
-[ "$(sha "$T/dist/v0.2.0-rc.1/$x86")" = "$(sha "$T/set/files/disk-tools/v0.2.0-rc.1/$x86")" ] || fail "publish: the unnamed archive not replaced"
+held disk-tools/v0.0.3/disk-tools-v0.0.3-x86_64-unknown-linux-gnu.tar.gz || fail "publish: the archives were not sent first"
+dist 0.0.3 other
+"$ROOT/ci/publish.sh" v0.0.3 "$T/dist" > /dev/null
+x86=disk-tools-v0.0.3-x86_64-unknown-linux-gnu.tar.gz
+[ "$(sha "$T/dist/v0.0.3/$x86")" = "$(sha "$T/set/files/disk-tools/v0.0.3/$x86")" ] || fail "publish: the unnamed archive not replaced"
 ok "publish: archives no SHA256SUMS names yet are replaced"
 
 dist 0.1.0 one
@@ -135,20 +131,21 @@ refuses "publish: a refused token" "PACKAGES_TOKEN" "$ROOT/ci/publish.sh" v0.1.0
 : > "$T/set/fail"
 "$ROOT/ci/publish.sh" v0.1.0 "$T/dist" > /dev/null
 [ "$(jq -r .latest "$T/set/files/index.json")" = 0.1.0 ] || fail "publish: the release not latest"
-[ "$(jq -r '.prereleases[0].version' "$T/set/files/index.json")" = 0.1.0-rc.1 ] || fail "publish: the rehearsal lost from the index"
 for f in install.sh install.ps1; do held "$f" || fail "publish: no root $f"; done
 ok "publish: a release, latest, the root installer"
 
+jq '.prereleases = [{version: "0.1.0-rc.1"}]' "$T/set/files/index.json" > "$T/index" && cp "$T/index" "$T/set/files/index.json"
 dist 0.0.9 old
 "$ROOT/ci/publish.sh" v0.0.9 "$T/dist" > /dev/null
 [ "$(jq -r .latest "$T/set/files/index.json")" = 0.1.0 ] || fail "publish: an older release made latest"
-[ "$(jq -r '[.releases[].version] | join(",")' "$T/set/files/index.json")" = 0.0.9,0.1.0 ] || fail "publish: releases not in order"
+[ "$(jq -r '[.releases[].version] | join(",")' "$T/set/files/index.json")" = 0.0.1,0.0.3,0.0.9,0.1.0 ] || fail "publish: releases not in order"
+[ "$(jq -r 'has("prereleases")' "$T/set/files/index.json")" = false ] || fail "publish: a candidate still in the index"
 ok "publish: an older release is not latest"
 
-for n in 10 2; do dist "0.2.0-rc.$n" x; "$ROOT/ci/publish.sh" "v0.2.0-rc.$n" "$T/dist" > /dev/null; done
-[ "$(jq -r '[.prereleases[].version] | join(",")' "$T/set/files/index.json")" = 0.1.0-rc.1,0.2.0-rc.1,0.2.0-rc.2,0.2.0-rc.10 ] \
-  || fail "publish: rehearsals out of order: $(jq -c .prereleases "$T/set/files/index.json")"
-ok "publish: rehearsals in numeric order"
+for v in 0.0.10 0.0.2; do dist "$v" x; "$ROOT/ci/publish.sh" "v$v" "$T/dist" > /dev/null; done
+[ "$(jq -r '[.releases[].version] | join(",")' "$T/set/files/index.json")" = 0.0.1,0.0.2,0.0.3,0.0.9,0.0.10,0.1.0 ] \
+  || fail "publish: releases out of order: $(jq -c .releases "$T/set/files/index.json")"
+ok "publish: releases in numeric order"
 
 # --- install ----------------------------------------------------------------------------
 export DISK_TOOLS_RELEASES="$RELEASE_SET/download/" DISK_TOOLS_TARGET=x86_64-unknown-linux-gnu

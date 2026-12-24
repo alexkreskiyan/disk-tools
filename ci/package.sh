@@ -3,7 +3,7 @@
 # SHA256SUMS, the notes from the kb and the installers. Nothing is published: that is
 # ci/publish.sh. Runs in the release image (ci/release/Dockerfile), on the tag's checkout.
 #
-#   ci/package.sh <tag> [<target>…]      # vX.Y.Z or vX.Y.Z-rc.N; default every target
+#   ci/package.sh <tag> [<target>…]      # default every target
 #
 # The tag's version is the workspace's (`[workspace.package]`). Linux targets ask glibc 2.28, so a
 # machine of 2018 runs them; Windows is packed as .zip, the rest as .tar.gz.
@@ -12,7 +12,7 @@ set -euo pipefail
 die() { echo "package: $*" >&2; exit 1; }
 
 tag="${1:-}"
-[[ "$tag" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]] || die "usage: package.sh vX.Y.Z[-rc.N] [<target>…]"
+[[ "$tag" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || die "usage: package.sh vX.Y.Z [<target>…]"
 base="${BASH_REMATCH[1]}"
 shift
 targets=("$@")

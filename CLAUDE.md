@@ -72,7 +72,7 @@ rather than as ad-hoc commands.
 | `just check` | `cargo check --workspace --all-targets` — CI runs it pinned to MSRV 1.88 |
 | `just run <ARGS>` | Run the CLI, e.g. `just run scan ~/Downloads --json` |
 | `just build-release` | Optimized host build → `target/release/disk-tools` |
-| `just release::bump X.Y.Z` / `rc N` / `finish` / `tag` | A version's flow — see below |
+| `just release::bump X.Y.Z` / `finish` / `tag` | A version's flow — see below |
 | `just release::test` | The flow's own tests, `install.ps1`'s too where there is a `pwsh` |
 | `just install-cli` | `cargo install --path cli`, then check that the installed copy is the one first on PATH |
 | `just bench-dup <dir>` | Read-only diagnostic: run the duplicate pipeline over a real tree and print the funnel and the biggest groups. `DT_DUP_MIN` sets the floor |
