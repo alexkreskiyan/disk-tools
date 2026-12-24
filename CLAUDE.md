@@ -378,7 +378,7 @@ Invariants worth keeping in mind:
   what lets `preview` print exactly what `clean` does instead of a description
   kept in step by hand.
 - The denylist stays absolute: no flag and no tier overrides it, `purge`
-  included.
+  included. Nothing goes whole that has a protected directory inside (`is_denied_whole`).
 - **Trashing is batched** — one backend call, not one per candidate, because on
   macOS each is a ~230 ms `osascript` round-trip. The per-item loop survives as
   the diagnostic path, run only when the batch reports a failure.

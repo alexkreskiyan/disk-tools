@@ -86,6 +86,35 @@ pub(crate) fn is_within(path: &Path, root: &Path) -> bool {
 /// below the root" has no meaning, and guessing would be guessing about
 /// deletion.
 pub(crate) fn under_root(path: &Path, denied: &[&str]) -> bool {
+    let Some(mut components) = below_anchor(path) else {
+        return false;
+    };
+    denied.iter().all(|name| {
+        matches!(components.next(), Some(Component::Normal(component)) if eq_name(component, name))
+    })
+}
+
+/// Would `<filesystem root>/denied…` be somewhere inside `path`, or be `path`?
+///
+/// The other direction of [`under_root`]: `/Library` holds `/Library/Caches`,
+/// and taking the first takes the second along. A relative path holds nothing,
+/// for the reason given there.
+pub(crate) fn holds_root(path: &Path, denied: &[&str]) -> bool {
+    let Some(components) = below_anchor(path) else {
+        return false;
+    };
+    let mut names = denied.iter();
+    for component in components {
+        match (component, names.next()) {
+            (Component::Normal(component), Some(name)) if eq_name(component, name) => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// What follows the filesystem root in an absolute path; `None` for a relative one.
+fn below_anchor(path: &Path) -> Option<impl Iterator<Item = Component<'_>>> {
     let mut components = path.components().peekable();
 
     // Step over the drive letter and the leading separator, which precede the
@@ -98,17 +127,7 @@ pub(crate) fn under_root(path: &Path, denied: &[&str]) -> bool {
         rooted = true;
         components.next();
     }
-    if !rooted {
-        return false;
-    }
-
-    for name in denied {
-        match components.next() {
-            Some(Component::Normal(component)) if eq_name(component, name) => {}
-            _ => return false,
-        }
-    }
-    true
+    rooted.then_some(components)
 }
 
 fn same_component(a: Component<'_>, b: Component<'_>) -> bool {
@@ -180,6 +199,19 @@ mod tests {
         ));
         // A shorter path cannot contain the whole sequence.
         assert!(!under_root(Path::new("/Library"), &["Library", "Caches"]));
+    }
+
+    #[test]
+    fn holds_root_is_the_way_up_from_a_denied_root() {
+        let caches = &["Library", "Caches"];
+        assert!(holds_root(Path::new("/"), caches));
+        assert!(holds_root(Path::new("/Library"), caches));
+        assert!(holds_root(Path::new("/Library/Caches"), caches));
+
+        assert!(!holds_root(Path::new("/Library/Caches/x"), caches));
+        assert!(!holds_root(Path::new("/Library/Logs"), caches));
+        assert!(!holds_root(Path::new("/home/me/Library"), caches));
+        assert!(!holds_root(Path::new("Library"), caches));
     }
 
     /// The gap `Path` leaves: it never resolves `..`, so a denylist comparing

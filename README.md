@@ -494,7 +494,8 @@ Without that check, someone's `target/` of photographs would be build output.
 
 **1. The never-touch denylist.** `/System`, `/Library/Caches` (no tilde),
 `/Windows`, `/Program Files`, `~/Library/Application Support`, `%APPDATA%` — and
-anything inside them. **No flag, no rule and no tier overrides this**, `purge`
+anything inside them. A match that has one of them inside, such as the whole of `~/Library`, is refused
+whole. **No flag, no rule and no tier overrides this**, `purge`
 included. Note the tilde: `~/Library/Caches` is a candidate, `/Library/Caches` is
 not.
 

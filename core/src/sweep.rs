@@ -583,6 +583,12 @@ mod tests {
         assert_eq!(held.len(), 1);
         assert!(hold(&locks).is_err(), "held by the first");
         drop(held);
-        assert!(hold(&locks).is_ok());
+        // On Linux a process another test is starting has a copy of the file until it
+        // execs, and the lock lives as long as that: gone in a moment, not at once.
+        let since = std::time::Instant::now();
+        while hold(&locks).is_err() {
+            assert!(since.elapsed() < Duration::from_secs(5), "still held");
+            std::thread::yield_now();
+        }
     }
 }
