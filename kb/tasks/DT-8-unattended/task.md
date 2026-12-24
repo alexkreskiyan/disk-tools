@@ -14,3 +14,5 @@ use_worktree: false
 # Run unattended
 
 0.11.0: a lock against two runs, one summary line for a log, exit codes, and a check of trash and Full Disk Access under launchd.
+
+Concept: [rules with expressions](../../concepts/2026.12/2026.12.24-rule-expressions.md).

@@ -2,4 +2,4 @@
 
 # DT-7-command-rules
 
-- [Rules that run a command](task.md) — 0.11.0: a rule kind that empties a store through its own CLI, with a dry-run for preview, skipped when the tool is missing or its daemon is down.
+- [Rules that run a command](task.md) — 0.11.0: run in clean calls a program without a shell, with the match substituted; preview only prints it. A rule without parts empties a store such as Docker's.

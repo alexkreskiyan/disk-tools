@@ -3,3 +3,4 @@
 # concepts
 
 - [2026.07/](2026.07/index.md) — 1 document
+- [2026.12/](2026.12/index.md) — 1 document
