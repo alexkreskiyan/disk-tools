@@ -184,6 +184,20 @@ pub fn render_outcome(outcome: &CleanOutcome, shared_removed: bool) -> String {
         }
     }
 
+    if !outcome.swept.paths.is_empty() {
+        let swept = outcome.swept.paths.len();
+        let noun = if swept == 1 {
+            "directory"
+        } else {
+            "directories"
+        };
+        let _ = writeln!(
+            out,
+            "  {} of it swept from {swept} {noun}, still in place.",
+            format_size(outcome.swept.bytes)
+        );
+    }
+
     if outcome.failed.is_empty() {
         return out;
     }
@@ -339,12 +353,16 @@ fn write_candidates(
         // Writing to a `String` is infallible.
         let _ = writeln!(
             out,
-            "{size:>8}  {rule:<rw$}  {tier:<tw$}  {path}{shared}",
+            "{size:>8}  {rule:<rw$}  {tier:<tw$}  {path}{shared}{swept}",
             size = format_size(candidate.allocated),
             rule = candidate.rule,
             tier = fate(candidate.tier, candidate.purge),
             path = candidate.path.display(),
             shared = if candidate.shared { "  (shared)" } else { "" },
+            swept = match &candidate.swept {
+                Some(swept) => format!("  ({} of {} builds in it)", swept.units, swept.of),
+                None => String::new(),
+            },
             rw = rule_width,
             tw = tier_width,
         );
@@ -354,6 +372,8 @@ fn write_candidates(
         // answers "why is this four gigabytes", which is worth one flag value
         // and no more.
         if depth > 1
+            // Its contents mostly stay, and listing them here would say they go.
+            && candidate.swept.is_none()
             && let Some(node) = find(inside, &candidate.path)
         {
             write_inside(node, depth - 1, 1, sort, out);
@@ -470,6 +490,7 @@ fn excuse(reason: &ExcludeReason) -> &'static str {
         ExcludeReason::DirtyRepo => {
             "uncommitted changes; set requires-clean-repo = false on the rule to include"
         }
+        ExcludeReason::InUse => "Cargo is building in it; run again when it is done",
     }
 }
 
@@ -526,6 +547,7 @@ mod tests {
 
     fn candidate(path: &str, rule: &str, tier: Tier, allocated: u64) -> Candidate {
         Candidate {
+            swept: None,
             path: PathBuf::from(path),
             rule: rule.into(),
             tier,
@@ -539,6 +561,7 @@ mod tests {
     fn plan(candidates: Vec<Candidate>) -> CleanPlan {
         let reclaimable = candidates.iter().map(|c| c.allocated).sum();
         CleanPlan {
+            unwatched: Vec::new(),
             candidates,
             reclaimable,
             excluded: Vec::new(),
@@ -1066,6 +1089,7 @@ mod outcome_tests {
     #[test]
     fn a_complete_run_states_what_it_freed() {
         let outcome = CleanOutcome {
+            swept: Reclaimed::default(),
             trashed: Reclaimed {
                 paths: vec![PathBuf::from("/p/node_modules")],
                 bytes: 2048,
@@ -1090,6 +1114,7 @@ mod outcome_tests {
     #[test]
     fn a_run_that_removed_nothing_promises_nothing() {
         let outcome = CleanOutcome {
+            swept: Reclaimed::default(),
             trashed: Reclaimed {
                 paths: Vec::new(),
                 bytes: 0,
@@ -1114,6 +1139,7 @@ mod outcome_tests {
     #[test]
     fn a_partial_run_says_which_items_are_recoverable() {
         let outcome = CleanOutcome {
+            swept: Reclaimed::default(),
             trashed: Reclaimed {
                 paths: vec![PathBuf::from("/p/gone")],
                 bytes: 1024,
@@ -1141,6 +1167,7 @@ mod outcome_tests {
     #[test]
     fn a_shared_removal_reports_the_freed_total_as_an_upper_bound() {
         let outcome = CleanOutcome {
+            swept: Reclaimed::default(),
             trashed: Reclaimed {
                 paths: vec![PathBuf::from("/p/node_modules")],
                 bytes: 4096,
@@ -1163,6 +1190,7 @@ mod outcome_tests {
     #[test]
     fn counts_are_singular_where_they_should_be() {
         let outcome = CleanOutcome {
+            swept: Reclaimed::default(),
             trashed: Reclaimed {
                 paths: Vec::new(),
                 bytes: 0,
@@ -1185,7 +1213,9 @@ mod intent_tests {
 
     fn one_candidate() -> CleanPlan {
         CleanPlan {
+            unwatched: Vec::new(),
             candidates: vec![Candidate {
+                swept: None,
                 path: PathBuf::from("/p/node_modules"),
                 rule: "node-modules".into(),
                 tier: Tier::Trash,
@@ -1250,6 +1280,7 @@ mod purge_tests {
 
     fn partial() -> CleanOutcome {
         CleanOutcome {
+            swept: Reclaimed::default(),
             trashed: Reclaimed {
                 paths: vec![PathBuf::from("/p/gone")],
                 bytes: 1024,
@@ -1268,6 +1299,7 @@ mod purge_tests {
     #[test]
     fn a_purged_run_never_claims_anything_can_be_put_back() {
         let purged = CleanOutcome {
+            swept: Reclaimed::default(),
             purged: partial().trashed,
             trashed: Reclaimed::default(),
             failed: partial().failed,
@@ -1306,7 +1338,9 @@ mod min_size_tests {
     #[test]
     fn candidates_below_the_threshold_are_counted_with_their_own_reason() {
         let mut plan = CleanPlan {
+            unwatched: Vec::new(),
             candidates: vec![Candidate {
+                swept: None,
                 path: PathBuf::from("/p/node_modules"),
                 rule: "node-modules".into(),
                 tier: Tier::Trash,
@@ -1355,6 +1389,7 @@ mod min_size_tests {
     #[test]
     fn a_rules_own_threshold_is_reported_apart_from_the_flag() {
         let plan = CleanPlan {
+            unwatched: Vec::new(),
             candidates: Vec::new(),
             reclaimable: 0,
             excluded: Vec::new(),
@@ -1382,6 +1417,7 @@ mod min_size_tests {
     #[test]
     fn one_below_a_rules_threshold_reads_singular() {
         let plan = CleanPlan {
+            unwatched: Vec::new(),
             candidates: Vec::new(),
             reclaimable: 0,
             excluded: Vec::new(),
@@ -1405,6 +1441,7 @@ mod min_size_tests {
     #[test]
     fn nothing_below_the_threshold_says_nothing() {
         let plan = CleanPlan {
+            unwatched: Vec::new(),
             candidates: Vec::new(),
             reclaimable: 0,
             excluded: Vec::new(),
@@ -1419,6 +1456,7 @@ mod min_size_tests {
     #[test]
     fn one_below_the_threshold_reads_singular() {
         let plan = CleanPlan {
+            unwatched: Vec::new(),
             candidates: Vec::new(),
             reclaimable: 0,
             excluded: Vec::new(),

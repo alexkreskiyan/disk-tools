@@ -11,8 +11,8 @@ use crate::version::VersionAction;
 use clap::{Parser, Subcommand};
 use clap_complete::engine::ArgValueCandidates;
 use disk_tools_core::{
-    CleanOptions, DetectOptions, DuplicateRules, Keep, RuleError, Rules, ScanOptions, UserDirs,
-    age_rule, user_path,
+    CleanOptions, DetectOptions, DuplicateRules, Keep, Rule, RuleError, Rules, ScanOptions,
+    UserDirs, age_rule, user_path,
 };
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -237,8 +237,8 @@ pub struct CleanArgs {
 
     /// Take only what the rules carrying this tag claim. Repeatable; adds to --rule.
     ///
-    /// A rule gets its tags in the file, `tags: [nightly]`. One switched off stays
-    /// off.
+    /// A rule gets its tags in the file, `tags: [nightly]`. One that is
+    /// `on-request` runs then; one switched off stays off.
     #[arg(long, value_name = "TAG", add = ArgValueCandidates::new(completions::tags))]
     pub tag: Vec<String>,
 
@@ -650,7 +650,7 @@ impl Args {
                 root: absolute(ui.path.unwrap_or_else(|| PathBuf::from("."))),
                 // No age rule: `--older-than` is a `clean` flag, and a browser
                 // that coloured every old file as junk would say nothing.
-                rules: Box::new(Rules::new(config.rules, &user_dirs).map_err(ResolveError::Rule)?),
+                rules: Box::new(browsing(config.rules, &user_dirs).map_err(ResolveError::Rule)?),
                 reload: Box::new(Reload {
                     path: config_path,
                     user_dirs,
@@ -701,17 +701,21 @@ impl Args {
             tags: &clean.tag,
         };
         let mut only = if clean.dup {
+            let known: Vec<_> = duplicate_rules.iter().map(|r| r.name.as_str()).collect();
+            let only = selection.of(&known, &config.duplicate_tags)?;
             for rule in &mut duplicate_rules {
                 rule.enabled |= clean.rule.contains(&rule.name);
+                rule.on_request &= !only.as_ref().is_some_and(|only| only.contains(&rule.name));
             }
-            let known: Vec<_> = duplicate_rules.iter().map(|r| r.name.as_str()).collect();
-            selection.of(&known, &config.duplicate_tags)?
+            only
         } else {
+            let known: Vec<_> = rules.iter().map(|r| r.name.as_str()).collect();
+            let only = selection.of(&known, &config.rule_tags)?;
             for rule in &mut rules {
                 rule.enabled |= clean.rule.contains(&rule.name);
+                rule.on_request &= !only.as_ref().is_some_and(|only| only.contains(&rule.name));
             }
-            let known: Vec<_> = rules.iter().map(|r| r.name.as_str()).collect();
-            selection.of(&known, &config.rule_tags)?
+            only
         };
 
         if let Some(older_than) = clean.older_than {
@@ -873,6 +877,17 @@ impl Args {
             },
         })))
     }
+}
+
+/// The rules as the browser uses them: without the parts that sweep.
+///
+/// It colours a directory by whether `D` would take it, and counts its bytes as
+/// what would be freed. Of a swept one neither is true.
+pub fn browsing(mut rules: Vec<Rule>, dirs: &UserDirs) -> Result<Rules, RuleError> {
+    for rule in &mut rules {
+        rule.parts.retain(|part| part.sweep.is_none());
+    }
+    Rules::new(rules, dirs)
 }
 
 /// `--rule` and `--tag`, as typed.

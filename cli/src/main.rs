@@ -330,6 +330,7 @@ fn run_clean(cleanup: Cleanup, verbose: bool) -> ExitCode {
     let planned = CleanPlan::merge(plans);
 
     if intent == Intent::Removing {
+        disk_tools_core::watch(&planned, options.detect.now);
         return remove(&planned, &cleanup, &trees, &skipped, keeping, verbose);
     }
 
@@ -683,10 +684,13 @@ fn emit(report: &str, skipped: &[SkippedEntry], verbose: bool) -> ExitCode {
 /// be provoked on macOS (v0.2 measured that). Pulled out here so the decision can
 /// be driven directly, the way `already_gone` was for the same reason.
 fn shared_was_removed(planned: &CleanPlan, outcome: &CleanOutcome) -> bool {
-    planned
-        .candidates
-        .iter()
-        .any(|candidate| candidate.shared && outcome.removed().any(|gone| *gone == candidate.path))
+    planned.candidates.iter().any(|candidate| {
+        candidate.shared
+            && outcome
+                .removed()
+                .chain(&outcome.swept.paths)
+                .any(|gone| *gone == candidate.path)
+    })
 }
 
 /// Write the finished report to stdout in one buffered pass.
@@ -717,6 +721,7 @@ mod tests {
 
     fn candidate(path: &str, shared: bool) -> Candidate {
         Candidate {
+            swept: None,
             path: PathBuf::from(path),
             rule: "node-modules".into(),
             tier: Tier::Trash,
@@ -729,6 +734,7 @@ mod tests {
 
     fn plan_of(candidates: Vec<Candidate>) -> CleanPlan {
         CleanPlan {
+            unwatched: Vec::new(),
             reclaimable: candidates.iter().map(|c| c.allocated).sum(),
             candidates,
             ..CleanPlan::default()
@@ -737,6 +743,7 @@ mod tests {
 
     fn outcome(removed: &[&str], failed: &[&str]) -> CleanOutcome {
         CleanOutcome {
+            swept: Reclaimed::default(),
             trashed: Reclaimed {
                 paths: removed.iter().map(PathBuf::from).collect(),
                 bytes: 0,

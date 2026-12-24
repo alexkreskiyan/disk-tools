@@ -12,6 +12,9 @@ rayon = "1.12.0"
 # `default-features = false` drops its `log` feature — this crate never logs.
 globset = { version = "0.4.19", default-features = false }
 serde = { version = "1", features = ["derive"], optional = true }
+# The lock Cargo holds while it builds: sweeping a build directory takes it first.
+# std has this from 1.89, past the MSRV.
+fs4 = "0.13"
 # Deletions go to the OS trash, never `rm` — an unrecoverable mistake is not an
 # acceptable failure mode for a cleanup tool. Pulls only `objc2` on macOS and
 # `windows` on Windows; no dbus or portal, so headless CI works.

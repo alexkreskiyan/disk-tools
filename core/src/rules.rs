@@ -25,6 +25,7 @@
 //! an aesthetic choice — see its fields.
 
 use crate::paths::is_within;
+use crate::sweep::Sweep;
 use globset::{Candidate, GlobBuilder, GlobSet, GlobSetBuilder};
 use std::ffi::OsStr;
 use std::fmt;
@@ -160,6 +161,13 @@ pub struct Part {
     /// threshold must stay one skipped candidate rather than becoming a hundred
     /// tiny ones once the pass descends into it.
     pub min_size: u64,
+
+    /// Take only what is unused inside the match, and leave the match standing.
+    ///
+    /// On the part, like every other narrowing: it decides *what* is taken. For a
+    /// Cargo build directory only; the match still claims the whole of it, so no
+    /// later rule gets a say.
+    pub sweep: Option<Sweep>,
 }
 
 /// One rule: a name, what its claim means, and the parts that make it.
@@ -177,6 +185,13 @@ pub struct Rule {
 
     pub enabled: bool,
 
+    /// Not in force until somebody asks for it by name or by tag.
+    ///
+    /// Apart from `enabled`, which switches a rule off: two rules may want the
+    /// same directory for different runs, and the first in the list would take it
+    /// in both.
+    pub on_request: bool,
+
     /// Satisfying any of them is satisfying the rule.
     pub parts: Vec<Part>,
 }
@@ -187,6 +202,7 @@ impl Default for Rule {
             name: String::new(),
             tier: Tier::default(),
             enabled: true,
+            on_request: false,
             parts: Vec::new(),
         }
     }
@@ -211,6 +227,8 @@ pub enum Why {
     /// `enabled: false`. The user's own doing, and the only one of these that
     /// is not a limitation.
     Disabled,
+    /// `on-request: true`, and this run did not ask.
+    OnRequest,
     /// A `~` or `%APPDATA%` this frontend could not resolve. Unknown reads as
     /// nowhere, never as anywhere.
     UnknownRoot(String),
@@ -224,6 +242,7 @@ impl fmt::Display for Why {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Why::Disabled => write!(f, "disabled"),
+            Why::OnRequest => write!(f, "runs only when asked for: --rule or --tag"),
             Why::UnknownRoot(token) => write!(
                 f,
                 "`{token}` names a directory this machine has no value for"
@@ -340,6 +359,14 @@ impl Rules {
                     rule: rule.name,
                     part: None,
                     why: Why::Disabled,
+                });
+                continue;
+            }
+            if rule.on_request {
+                compiled.dropped.push(Dropped {
+                    rule: rule.name,
+                    part: None,
+                    why: Why::OnRequest,
                 });
                 continue;
             }

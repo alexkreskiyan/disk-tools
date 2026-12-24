@@ -21,7 +21,7 @@
 
 use crate::args::{parse_duration, parse_size};
 use disk_tools_core::{
-    DuplicateRule, Keep, Part, Rule, Tier, UserDirs, builtin_duplicate_rules, builtin_rules,
+    DuplicateRule, Keep, Part, Rule, Sweep, Tier, UserDirs, builtin_duplicate_rules, builtin_rules,
 };
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -137,6 +137,10 @@ duplicates:
 #             that proves a `bin/` is .NET output is `Whatever.csproj`.
 #   older-than / min-size / requires-clean-repo  the other three questions.
 #
+#   sweep     take only what is unused inside a Cargo build directory, and leave
+#             the directory: `{ kind: cargo, unused-for: 3d, keep-under: 10G }`.
+#             Needs `tier: purge`.
+#
 # No pattern may leave its root: `..` is refused wherever it appears.
 #
 # Two parts are how a rule says "either of these", which one part cannot:
@@ -153,7 +157,9 @@ duplicates:
 #   confirm   nothing, until you pass --yes. The default when `tier` is absent.
 #
 # `enabled: false` keeps a rule in the file without running it; `--rule <name>`
-# runs it once all the same. `tags: [nightly]` is what `--tag nightly` selects
+# runs it once all the same. `on-request: true` is for a rule that runs only when
+# `--rule` or `--tag` asks for it, and then comes before the ones below it.
+# `tags: [nightly]` is what `--tag nightly` selects
 # by. Either flag takes a part of what a whole run would, never anything else.
 #
 # `--safe` drops what needs confirming, so it keeps *both* of the others: purge
@@ -581,7 +587,7 @@ fn unguarded(rules: &[RuleEntry]) -> Vec<String> {
                 .unwrap_or_default()
                 .into_iter()
                 .find(|pattern| guarded.contains(pattern));
-            if let (Some(pattern), None) = (found, part.requires_clean_repo) {
+            if let (Some(pattern), None, None) = (found, part.requires_clean_repo, &part.sweep) {
                 said.push(format!(
                     "rule `{}`, part #{}: destroys `{pattern}` in projects with uncommitted work \
                      too. Say `requires-clean-repo: true` to leave those alone, or `false` to keep \
@@ -680,8 +686,19 @@ fn convert(entries: Vec<RuleEntry>) -> Result<Vec<Rule>, String> {
                 // answer that asks.
                 .unwrap_or(Tier::Confirm),
             enabled: entry.enabled.unwrap_or(true),
+            on_request: entry.on_request.unwrap_or(false),
             parts: converted,
         });
+        let rule = rules.last().expect("just pushed");
+        // Thousands of loose objects are nothing anyone could put back, and
+        // Finder would take minutes over them.
+        if rule.tier != Tier::Purge && rule.parts.iter().any(|part| part.sweep.is_some()) {
+            return Err(format!(
+                "rule `{}`: a rule that sweeps has to say `tier: purge` — what it takes is \
+                 compiled again, not put back",
+                rule.name
+            ));
+        }
     }
 
     Ok(rules)
@@ -734,6 +751,11 @@ fn convert_duplicates(entries: Vec<DupRuleEntry>) -> Result<Vec<DuplicateRule>, 
                     "{where_part}: `requires-clean-repo` cannot apply here — it asks whether build output would rebuild from committed source, which says nothing about a duplicate"
                 ));
             }
+            if part.sweep.is_some() {
+                return Err(format!(
+                    "{where_part}: `sweep` cannot apply here — it thins a build directory, and a duplicate rule only says where copies are looked for"
+                ));
+            }
             converted.push(part);
         }
 
@@ -741,6 +763,7 @@ fn convert_duplicates(entries: Vec<DupRuleEntry>) -> Result<Vec<DuplicateRule>, 
             name,
             tier,
             enabled: entry.enabled.unwrap_or(true),
+            on_request: entry.on_request.unwrap_or(false),
             keep: entry
                 .keep
                 .map(|word| keep(&word, &format!("{where_}: `keep`")))
@@ -842,7 +865,41 @@ fn convert_part(entry: PartEntry, where_: &str) -> Result<Part, String> {
             .map(|value| size(&value, &format!("{where_}: `min-size`")))
             .transpose()?
             .unwrap_or(0),
+        sweep: entry
+            .sweep
+            .map(|entry| sweep(entry, &format!("{where_}: `sweep`")))
+            .transpose()?,
     })
+}
+
+fn sweep(entry: SweepEntry, where_: &str) -> Result<Sweep, String> {
+    match entry.kind.as_deref() {
+        Some("cargo") => {}
+        other => {
+            return Err(format!(
+                "{where_}: `kind` must be `cargo`, the one layout it knows{}",
+                other.map(|it| format!("; not `{it}`")).unwrap_or_default()
+            ));
+        }
+    }
+    let sweep = Sweep {
+        unused_for: entry
+            .unused_for
+            .map(|value| {
+                parse_duration(&value).map_err(|err| format!("{where_}: `unused-for`: {err}"))
+            })
+            .transpose()?,
+        keep_under: entry
+            .keep_under
+            .map(|value| size(&value, &format!("{where_}: `keep-under`")))
+            .transpose()?,
+    };
+    if sweep == Sweep::default() {
+        return Err(format!(
+            "{where_}: say `unused-for`, `keep-under` or both; with neither it takes nothing"
+        ));
+    }
+    Ok(sweep)
 }
 
 /// Does this pattern contain a `..` component?
@@ -954,6 +1011,7 @@ struct RuleEntry {
     name: Option<String>,
     tier: Option<String>,
     enabled: Option<bool>,
+    on_request: Option<bool>,
     tags: Option<Strings>,
     parts: Option<Vec<PartEntry>>,
 
@@ -979,6 +1037,7 @@ struct DupRuleEntry {
     name: Option<String>,
     tier: Option<String>,
     enabled: Option<bool>,
+    on_request: Option<bool>,
     tags: Option<Strings>,
     keep: Option<String>,
     keep_in: Option<Strings>,
@@ -1000,10 +1059,19 @@ struct PartEntry {
     requires_clean_repo: Option<bool>,
     older_than: Option<String>,
     min_size: Option<String>,
+    sweep: Option<SweepEntry>,
 
     /// The former spelling, refused by name — it did not change meaning, and an
     /// alias would outlive the rename.
     requires_sibling: Option<serde::de::IgnoredAny>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+struct SweepEntry {
+    kind: Option<String>,
+    unused_for: Option<String>,
+    keep_under: Option<String>,
 }
 
 /// One pattern or several. `includes = "**/target/"` is the obvious thing to
@@ -1225,10 +1293,12 @@ clean-rules:
         assert_eq!(
             rules[0],
             Rule {
+                on_request: false,
                 name: "mine".into(),
                 tier: Tier::Trash,
                 enabled: false,
                 parts: vec![Part {
+                    sweep: None,
                     root: None,
                     includes: vec!["**/a/".into(), "**/b".into()],
                     excludes: vec!["**/vendor/**".into()],
@@ -1910,5 +1980,43 @@ clean-rules:
         assert!(cautions("trash", "", "").is_empty());
         assert!(cautions("purge", "enabled: false", "").is_empty());
         assert!(parse_for_test(DEFAULT_CONFIG).cautions.is_empty());
+    }
+
+    fn with_sweep(tier: &str, sweep: &str) -> Result<Config, ConfigError> {
+        let text = format!(
+            "clean-rules:\n  - name: mine\n    tier: {tier}\n    on-request: true\n    parts:\n      \
+             - root: \"*\"\n        includes: \"**/target/\"\n        sweep: {sweep}\n"
+        );
+        parse(Path::new("/cfg/config.yml"), &text)
+    }
+
+    #[test]
+    fn a_sweep_is_read_with_its_limits() {
+        let config = with_sweep("purge", "{ kind: cargo, unused-for: 3d, keep-under: 10G }")
+            .expect("well formed");
+        assert!(config.rules[0].on_request);
+        assert_eq!(
+            config.rules[0].parts[0].sweep,
+            Some(Sweep {
+                unused_for: Some(std::time::Duration::from_secs(3 * 24 * 60 * 60)),
+                keep_under: Some(10 << 30),
+            })
+        );
+        // It leaves the project a working build, so the guard has nothing to keep.
+        assert!(config.cautions.is_empty());
+    }
+
+    #[test]
+    fn a_sweep_that_could_not_mean_anything_is_refused() {
+        for (tier, sweep, named) in [
+            ("trash", "{ kind: cargo, unused-for: 3d }", "tier: purge"),
+            ("purge", "{ kind: maven, unused-for: 3d }", "maven"),
+            ("purge", "{ unused-for: 3d }", "kind"),
+            ("purge", "{ kind: cargo }", "keep-under"),
+            ("purge", "{ kind: cargo, unused-for: 3 }", "unused-for"),
+        ] {
+            let said = with_sweep(tier, sweep).expect_err(sweep).to_string();
+            assert!(said.contains(named) && said.contains("mine"), "{said}");
+        }
     }
 }

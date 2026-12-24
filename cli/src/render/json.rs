@@ -189,6 +189,7 @@ mod tests {
             rule: "duplicate".into(),
             tier: Tier::Confirm,
             purge: false,
+            swept: None,
             duplicate_of: Some(keeper.clone()),
             allocated,
             shared: false,
@@ -202,6 +203,7 @@ mod tests {
             duplicate("/p/b.bin", 4096, &keeper),
         ];
         CleanPlan {
+            unwatched: Vec::new(),
             reclaimable: 8192,
             candidates,
             ..CleanPlan::default()
@@ -299,8 +301,10 @@ mod tests {
 
     fn a_plan() -> CleanPlan {
         CleanPlan {
+            unwatched: Vec::new(),
             candidates: vec![
                 Candidate {
+                    swept: None,
                     path: PathBuf::from("/p/node_modules"),
                     rule: "node-modules".into(),
                     tier: Tier::Purge,
@@ -310,6 +314,7 @@ mod tests {
                     shared: false,
                 },
                 Candidate {
+                    swept: None,
                     path: PathBuf::from("/p/old.bin"),
                     rule: "old".into(),
                     tier: Tier::Confirm,
@@ -385,6 +390,7 @@ mod tests {
             (Tier::Confirm, "confirm"),
         ] {
             let plan = CleanPlan {
+                unwatched: Vec::new(),
                 candidates: vec![Candidate {
                     tier,
                     ..a_plan().candidates[0].clone()
@@ -426,6 +432,7 @@ mod tests {
     #[test]
     fn an_outcome_reports_both_halves_and_every_failure() {
         let outcome = CleanOutcome {
+            swept: Reclaimed::default(),
             trashed: Reclaimed {
                 paths: vec![PathBuf::from("/p/target")],
                 bytes: 2048,

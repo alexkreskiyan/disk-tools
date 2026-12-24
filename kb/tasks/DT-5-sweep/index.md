@@ -2,4 +2,5 @@
 
 # DT-5-sweep
 
+- [Spec: DT-5](spec.md) — The specification of DT-5: Sweep inside a claimed directory
 - [Sweep inside a claimed directory](task.md) — 0.10.0: a rule may remove entries older than N and the oldest beyond a size cap inside its match, keeping the rest.

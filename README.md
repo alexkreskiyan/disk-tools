@@ -913,6 +913,43 @@ an earlier one asks about. So `--rule` may find less than its patterns match; `-
 rules are taken from. A name or tag no rule has is an error, exit 2: in a scheduled run a typo must not
 look like a clean disk.
 
+### Thinning a build directory
+
+A `target/` taken whole costs its project a full build, and one left alone only grows. A part with
+`sweep` leaves the directory and takes what nothing has used:
+
+```yaml
+  - name: rust-stale
+    tier: purge             # required: what goes is compiled again, not put back
+    on-request: true        # only for --rule rust-stale or --tag nightly
+    tags: [nightly]
+    parts:
+      - root: "~/Projects"
+        includes: ["**/target/"]
+        requires: ["Cargo.toml"]
+        sweep: { kind: cargo, unused-for: 3d, keep-under: 10G }
+```
+
+| Key | Meaning |
+|---|---|
+| `kind` | `cargo`, the one layout it knows |
+| `unused-for` | take the builds nothing has used for this long |
+| `keep-under` | then the least recently used, until the directory is this small |
+
+One of the two limits is enough. Dependencies, build scripts and `incremental/` are swept; the finished
+programs in `debug/` and `release/` are not. A directory Cargo is building in is skipped and named.
+
+**`unused-for` needs a run or two to learn.** File dates do not say whether a dependency is in use: a
+build with nothing to do writes nothing, and macOS moves an access time only once after each write. So
+`clean` sets the fingerprints' access times back, and the next run sees which of them a build has read.
+Until then a dependency counts as in use. `incremental/` is dated by its last compilation and goes from
+the first run. On Windows, and where a volume records no reads (`noatime`), dependencies always count as
+in use: `unused-for` then reaches `incremental/` alone, and `keep-under` does the rest.
+
+`on-request: true` keeps a rule out of every run that does not ask for it. It is there for two rules
+that want one directory: put the sweep above the rule that takes `target/` whole, and a plain `clean`
+still takes it whole. The browser ignores sweeping parts.
+
 ### Where duplicates are looked for
 
 `duplicate-rules:` has the same parts, and they mean something else:

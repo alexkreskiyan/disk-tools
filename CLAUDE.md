@@ -131,6 +131,7 @@ disc-tools/
 │       ├── dedup.rs    # hardlink attribution + the link groups it finds
 │       ├── duplicates.rs # cfg(feature="duplicates"): identical contents, staged
 │       ├── dup_rules.rs  # cfg(feature="duplicates"): pools, and who belongs to which
+│       ├── sweep.rs    # what may go from inside a Cargo target/ still in use
 │       ├── tree.rs     # ScanNode / ScanTree / SkippedEntry + aggregation
 │       ├── windows_dir.rs  # cfg(windows): AllocationSize, file id, LastWriteTime
 │       ├── paths.rs    # the path comparisons that decide what is a candidate
@@ -238,6 +239,14 @@ Invariants worth keeping in mind:
   `names()` and `get()` that can never match, which is exactly the "my rule is
   not running" state the browser must be able to tell from "my rule does not
   cover this".
+- **A sweep dates a Cargo unit by whether its fingerprint was read, and dates alone do not say.** APFS
+  moves an access time only while it is older than the modification time. `sweep::watch` sets it back,
+  so the next read shows; the last date known to be in use is the fingerprint directory's mtime.
+  Unwatched counts as used now. Test a change here against real Cargo, ageing `target/` with `utimes`:
+  unit tests set the dates themselves and pass either way.
+- **`watch` is called by `clean` alone.** `preview` changes not even a date.
+- **A swept candidate's path stays.** `Candidate::swept` names what goes; `CleanOutcome::swept` is apart
+  from `purged`, so nothing reports `target/` as removed. Cargo's `.cargo-lock` is held meanwhile.
 - **`--rule` and `--tag` take a part of the whole plan** (`Rules::only`). The rules left out go on
   claiming; `plan` drops what they claimed. Leaving them out at compile time would hand their
   directories to a later, broader rule with another tier. Tags stay in `Config`: they decide nothing
