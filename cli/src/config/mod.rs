@@ -21,7 +21,8 @@
 
 use crate::args::{parse_duration, parse_size};
 use disk_tools_core::{
-    DuplicateRule, Keep, Part, Rule, Sweep, Tier, UserDirs, builtin_duplicate_rules, builtin_rules,
+    DuplicateRule, Keep, Part, Rule, Sweep, Tier, UserDirs, When, builtin_duplicate_rules,
+    builtin_rules,
 };
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -130,12 +131,18 @@ duplicates:
 #             below are written `**/target/` — a bare `target/` would only match
 #             one directly inside the root.
 #   excludes  likewise relative: matched by `includes`, but left alone.
-#   requires  paths relative to the directory holding the match, each of which
-#             must find something of its own. `Cargo.toml` means the file
-#             beside the match; `src/main.rs` descends from there. Globs, since
+#   requires  names beside the match, each of which must find something of its
+#             own. Names and not paths: there is no `/` in one. Globs, since
 #             most build systems name their marker after the project — the file
 #             that proves a `bin/` is .NET output is `Whatever.csproj`.
 #   older-than / min-size / requires-clean-repo  the other three questions.
+#   when      any other question, as an expression that has to hold:
+#
+#               when: dir.size > 5G and disk.free < 100G
+#               when: contains("*.log") and not beside("keep")
+#
+#             The README lists what can be asked. It is checked when the file is
+#             read, and what cannot be told is a no, under `not` as well.
 #
 #   sweep     take only what is unused inside a Cargo build directory, and leave
 #             the directory: `{ kind: cargo, unused-for: 3d, keep-under: 10G }`.
@@ -503,7 +510,9 @@ fn parse(path: &Path, text: &str) -> Result<Config, ConfigError> {
             .flatten()
             .map(|rule| (&rule.name, &rule.tags)),
     );
-    let cautions = unguarded(file.clean_rules.as_deref().unwrap_or_default());
+    let written = file.clean_rules.as_deref().unwrap_or_default();
+    let mut cautions = unguarded(written);
+    cautions.extend(unreachable(written));
     let rules = match file.clean_rules {
         Some(entries) => convert(entries).map_err(invalid)?,
         None => builtin_rules(),
@@ -587,11 +596,41 @@ fn unguarded(rules: &[RuleEntry]) -> Vec<String> {
                 .unwrap_or_default()
                 .into_iter()
                 .find(|pattern| guarded.contains(pattern));
-            if let (Some(pattern), None, None) = (found, part.requires_clean_repo, &part.sweep) {
+            let asks_git = part
+                .when
+                .as_ref()
+                .is_some_and(|when| when.contains("git.clean"));
+            if let (Some(pattern), None, None, false) =
+                (found, part.requires_clean_repo, &part.sweep, asks_git)
+            {
                 said.push(format!(
                     "rule `{}`, part #{}: destroys `{pattern}` in projects with uncommitted work \
                      too. Say `requires-clean-repo: true` to leave those alone, or `false` to keep \
                      it so and end this message",
+                    rule.name.as_deref().unwrap_or_default(),
+                    at + 1,
+                ));
+            }
+        }
+    }
+    said
+}
+
+/// Parts whose `requires` holds a path. It is compared with the names beside a
+/// match, so such a part claims nothing, and says nothing about it either.
+///
+/// Not refused: the file has been read without a word until now, and refusing it
+/// would stop the rules beside this one as well.
+fn unreachable(rules: &[RuleEntry]) -> Vec<String> {
+    let mut said = Vec::new();
+    for rule in rules {
+        for (at, part) in rule.parts.iter().flatten().enumerate() {
+            let requires = part.requires.clone().map(Strings::into_vec);
+            let path = |it: &String| it.contains('/');
+            if let Some(pattern) = requires.unwrap_or_default().into_iter().find(path) {
+                said.push(format!(
+                    "rule `{}`, part #{}: claims nothing, because `requires` looks at names beside \
+                     the match and `{pattern}` is a path",
                     rule.name.as_deref().unwrap_or_default(),
                     at + 1,
                 ));
@@ -656,6 +695,7 @@ fn convert(entries: Vec<RuleEntry>) -> Result<Vec<Rule>, String> {
             ("requires-clean-repo", entry.requires_clean_repo.is_some()),
             ("older-than", entry.older_than.is_some()),
             ("min-size", entry.min_size.is_some()),
+            ("when", entry.when.is_some()),
         ] {
             if present {
                 return Err(format!(
@@ -749,6 +789,11 @@ fn convert_duplicates(entries: Vec<DupRuleEntry>) -> Result<Vec<DuplicateRule>, 
             if part.requires_clean_repo {
                 return Err(format!(
                     "{where_part}: `requires-clean-repo` cannot apply here — it asks whether build output would rebuild from committed source, which says nothing about a duplicate"
+                ));
+            }
+            if part.when.is_some() {
+                return Err(format!(
+                    "{where_part}: `when` cannot apply here — a duplicate rule only says where copies are looked for"
                 ));
             }
             if part.sweep.is_some() {
@@ -845,6 +890,14 @@ fn convert_part(entry: PartEntry, where_: &str) -> Result<Part, String> {
         }
     }
 
+    let when = entry
+        .when
+        .map(|text| {
+            When::new(&text, &includes)
+                .map_err(|err| format!("{where_}, `when`:\n{}", err.pointing_into(&text)))
+        })
+        .transpose()?;
+
     Ok(Part {
         // The file's spelling of "no root". The core distinguishes an unrooted
         // part from one rooted at `/`, and this is how a required field still
@@ -865,6 +918,7 @@ fn convert_part(entry: PartEntry, where_: &str) -> Result<Part, String> {
             .map(|value| size(&value, &format!("{where_}: `min-size`")))
             .transpose()?
             .unwrap_or(0),
+        when,
         sweep: entry
             .sweep
             .map(|entry| sweep(entry, &format!("{where_}: `sweep`")))
@@ -1025,6 +1079,7 @@ struct RuleEntry {
     requires_clean_repo: Option<serde::de::IgnoredAny>,
     older_than: Option<serde::de::IgnoredAny>,
     min_size: Option<serde::de::IgnoredAny>,
+    when: Option<serde::de::IgnoredAny>,
 }
 
 /// A duplicate rule as the file spells it.
@@ -1059,6 +1114,7 @@ struct PartEntry {
     requires_clean_repo: Option<bool>,
     older_than: Option<String>,
     min_size: Option<String>,
+    when: Option<String>,
     sweep: Option<SweepEntry>,
 
     /// The former spelling, refused by name — it did not change meaning, and an
@@ -1298,6 +1354,7 @@ clean-rules:
                 tier: Tier::Trash,
                 enabled: false,
                 parts: vec![Part {
+                    when: None,
                     sweep: None,
                     root: None,
                     includes: vec!["**/a/".into(), "**/b".into()],
@@ -2018,5 +2075,88 @@ clean-rules:
             let said = with_sweep(tier, sweep).expect_err(sweep).to_string();
             assert!(said.contains(named) && said.contains("mine"), "{said}");
         }
+    }
+
+    fn read(text: &str) -> Result<Config, ConfigError> {
+        parse(Path::new("/cfg/config.yml"), text)
+    }
+
+    fn with_when(when: &str) -> Result<Config, ConfigError> {
+        read(&format!(
+            "clean-rules:\n  - name: mine\n    tier: purge\n    parts:\n      - root: \"*\"\n        \
+             includes: \"**/target/\"\n        when: {when}\n"
+        ))
+    }
+
+    /// Unquoted, as the examples are: nothing in the syntax is YAML's own.
+    #[test]
+    fn a_when_is_read_as_it_is_written() {
+        for (written, understood) in [
+            (
+                r#"beside("Cargo.toml") and dir.size > 5G and not disk.free > 100G"#,
+                r#"beside("Cargo.toml") and dir.size > 5G and not disk.free > 100G"#,
+            ),
+            ("dir.age > 1y or git.clean", "(dir.age > 365d or git.clean)"),
+            (
+                ">\n          dir.size > 1G\n          and git.clean",
+                "dir.size > 1G and git.clean",
+            ),
+            (
+                "|\n          dir.size > 1G\n          and git.clean",
+                "dir.size > 1G and git.clean",
+            ),
+        ] {
+            let config = with_when(written).expect(written);
+            let when = config.rules[0].parts[0].when.as_ref().expect("a when");
+            assert_eq!(when.text(), understood);
+        }
+    }
+
+    #[test]
+    fn a_when_that_cannot_be_is_refused_with_its_place() {
+        let said = with_when("dir.size > 30d")
+            .expect_err("refused")
+            .to_string();
+        assert!(
+            said.ends_with(
+                "rule `mine`, part #1, `when`:\n    dir.size > 30d\n               \
+                 ^^^ a duration, and `dir.size` is a size"
+            ),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_when_that_asks_git_has_answered_the_caution() {
+        assert_eq!(with_when("dir.size > 1G").expect("reads").cautions.len(), 1);
+        assert!(with_when("git.clean").expect("reads").cautions.is_empty());
+    }
+
+    #[test]
+    fn a_when_belongs_to_the_part_of_a_clean_rule() {
+        let on_the_rule = "clean-rules:\n  - name: mine\n    when: true\n    parts:\n      - root: \"*\"\n        includes: \"x\"\n";
+        let on_a_pool = "duplicate-rules:\n  - name: mine\n    parts:\n      - root: \"*\"\n        includes: \"x\"\n        when: file.size > 1G\n";
+        for (text, named) in [
+            (on_the_rule, "belongs to a part"),
+            (on_a_pool, "cannot apply"),
+        ] {
+            let said = read(text).expect_err(named).to_string();
+            assert!(said.contains("`when`") && said.contains(named), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_requires_that_can_find_nothing_is_named() {
+        let of = |requires: &str| {
+            read(&format!(
+                "clean-rules:\n  - name: mine\n    parts:\n      - root: \"*\"\n        \
+                 includes: \"x/\"\n        requires: \"{requires}\"\n"
+            ))
+            .expect("reads")
+            .cautions
+        };
+        let said = of("src/main.rs");
+        assert!(said[0].contains("`src/main.rs`"), "{said:?}");
+        assert!(of("Cargo.toml").is_empty());
     }
 }

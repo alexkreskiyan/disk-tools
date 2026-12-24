@@ -727,7 +727,9 @@ impl Args {
             rules.push(rule);
         }
 
-        let mut rules = Rules::new(rules, &user_dirs).map_err(ResolveError::Rule)?;
+        let mut rules = Rules::new(rules, &user_dirs)
+            .map_err(ResolveError::Rule)?
+            .reading_free_space(crate::space::reader());
         // A path narrows the walk to itself; the rules still apply within it,
         // and one rooted elsewhere simply matches nothing — `Rules::prunes` sees
         // to that. With no path, the rules say where to look, which is what
@@ -887,7 +889,7 @@ pub fn browsing(mut rules: Vec<Rule>, dirs: &UserDirs) -> Result<Rules, RuleErro
     for rule in &mut rules {
         rule.parts.retain(|part| part.sweep.is_none());
     }
-    Rules::new(rules, dirs)
+    Ok(Rules::new(rules, dirs)?.reading_free_space(crate::space::reader()))
 }
 
 /// `--rule` and `--tag`, as typed.

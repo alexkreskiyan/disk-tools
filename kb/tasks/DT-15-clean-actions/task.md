@@ -9,6 +9,7 @@ priority: medium
 created: 2026-12-24
 size: full
 use_worktree: false
+iteration: "4"
 ---
 
 # What a rule does to a match: clean

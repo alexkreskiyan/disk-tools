@@ -34,7 +34,7 @@
 //! directory — thousands a second on a warm cache — and this throttles that to
 //! something a screen can use, because the core reads no clock and should not.
 
-use disk_tools_core::{Claim, Facts, Finished, Rules, State, measure, untouched_inside};
+use disk_tools_core::{Claim, Facts, Finished, OnDisk, Rules, State, measure};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -314,7 +314,7 @@ impl Sizer {
                     let claim = Claim {
                         rules: &rules,
                         now,
-                        claimed: claimed || by_age(&next, &rules, now, &cancel, &mut beside),
+                        claimed: claimed || by_looking(&next, &rules, now, &cancel, &mut beside),
                     };
                     measure(&next, &claim, &cancel, &report)
                 };
@@ -399,18 +399,18 @@ impl Drop for Sizer {
 /// The names in one directory, kept while the rows asked about are all in it.
 type Beside = Option<(PathBuf, Vec<OsString>)>;
 
-/// Does a rule claim `path` once its contents are asked for their dates?
+/// Does a rule claim `path` once it is looked into?
 ///
 /// The rest was settled by the listing, so with no such rule there is nothing to
 /// ask again.
-fn by_age(
+fn by_looking(
     path: &Path,
     rules: &Rules,
     now: SystemTime,
     cancel: &AtomicBool,
     beside: &mut Beside,
 ) -> bool {
-    let Some(parent) = path.parent().filter(|_| rules.wants_age()) else {
+    let Some(parent) = path.parent().filter(|_| rules.wants_more_than_a_listing()) else {
         return false;
     };
     if beside.as_ref().is_none_or(|(dir, _)| dir != parent) {
@@ -423,7 +423,8 @@ fn by_age(
         &Facts {
             is_dir: true,
             modified: modified.ok(),
-            untouched_inside: &|since| untouched_inside(path, since, cancel),
+            contents: &OnDisk { path, cancel },
+            outside: Some(&rules.outside()),
             now,
             any_sibling: &|wanted| names.iter().any(|name| wanted(name)),
         },

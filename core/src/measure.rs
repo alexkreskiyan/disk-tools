@@ -29,10 +29,12 @@
 //! them as [`SkippedEntry`](crate::SkippedEntry) because its report has a place
 //! to put them; a size does not.
 
+use crate::expr::{Contents, OneFile, Outside, PathTest};
 use crate::rules::{Facts, Rules, State};
 use crate::size::allocated_size;
 use rayon::prelude::*;
 use std::ffi::{OsStr, OsString};
+use std::fs::{DirEntry, Metadata};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::SystemTime;
@@ -91,25 +93,79 @@ pub struct Finished<'a> {
     pub running_total: u64,
 }
 
-/// Is nothing inside `dir`, at any depth, dated after `since`?
+/// What is in a match, read from the disk: the browser's half of the questions
+/// `detect` answers from the scan it holds.
 ///
-/// The browser's half of the question `detect` answers from the scan it holds.
-/// Reads the disk, and stops at the first thing newer. What cannot be listed is
-/// passed over, as a scan passes over it; a date that cannot be read is a no, and
-/// so is being cancelled.
-pub fn untouched_inside(dir: &Path, since: SystemTime, cancel: &AtomicBool) -> bool {
-    if cancel.load(Ordering::Relaxed) {
-        return false;
+/// What cannot be listed is passed over, as a scan passes over it. Being
+/// cancelled is no answer.
+pub struct OnDisk<'a> {
+    pub path: &'a Path,
+    pub cancel: &'a AtomicBool,
+}
+
+impl Contents for OnDisk<'_> {
+    fn untouched(&self, since: SystemTime) -> Option<bool> {
+        let mut unknown = false;
+        let newer = self.any(self.path, &mut |entry, _| match entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+        {
+            Ok(at) => at > since,
+            Err(_) => {
+                unknown = true;
+                false
+            }
+        })?;
+        if newer {
+            return Some(false);
+        }
+        (!unknown).then_some(true)
     }
-    let Ok(listing) = std::fs::read_dir(dir) else {
-        return true;
-    };
-    listing.flatten().all(|entry| {
-        let modified = entry.metadata().and_then(|metadata| metadata.modified());
-        modified.is_ok_and(|at| at <= since)
-            && (!entry.file_type().is_ok_and(|kind| kind.is_dir())
-                || untouched_inside(&entry.path(), since, cancel))
-    })
+
+    /// A file with two names in here is counted once for each, where a scan
+    /// counts it once.
+    fn allocated(&self) -> Option<u64> {
+        let of = |path: &Path, metadata: &Metadata| allocated_size(path, metadata).unwrap_or(0);
+        let itself = std::fs::symlink_metadata(self.path).ok()?;
+        let mut bytes = of(self.path, &itself);
+        if itself.is_dir() {
+            self.any(self.path, &mut |entry, _| {
+                bytes += entry
+                    .metadata()
+                    .map_or(0, |metadata| of(&entry.path(), &metadata));
+                false
+            })?;
+        }
+        Some(bytes)
+    }
+
+    fn contains(&self, wanted: PathTest<'_>) -> Option<bool> {
+        self.any(self.path, &mut |entry, is_dir| {
+            let path = entry.path();
+            let inside = path.strip_prefix(self.path);
+            inside.is_ok_and(|inside| wanted(inside, is_dir))
+        })
+    }
+}
+
+impl OnDisk<'_> {
+    /// Does this hold of anything under `dir`? Stops at the first; `None` when
+    /// cancelled before that.
+    fn any(&self, dir: &Path, wanted: &mut dyn FnMut(&DirEntry, bool) -> bool) -> Option<bool> {
+        let Ok(listing) = std::fs::read_dir(dir) else {
+            return Some(false);
+        };
+        for (seen, entry) in listing.flatten().enumerate() {
+            if seen % CANCEL_EVERY == 0 && self.cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
+            if wanted(&entry, is_dir) || (is_dir && self.any(&entry.path(), wanted)?) {
+                return Some(true);
+            }
+        }
+        Some(false)
+    }
 }
 
 /// Total allocated bytes under `root` and what the rules claim of them,
@@ -133,13 +189,23 @@ pub fn measure(
         itself: claim.claimed,
         above: false,
     };
-    let walked = walk(root, claimed, claim, cancel, &running, finished);
+    let asking = Asking {
+        claim,
+        outside: claim.rules.outside(),
+    };
+    let walked = walk(root, claimed, &asking, cancel, &running, finished);
 
     Measured {
         allocated: walked.allocated,
         reclaimable: walked.reclaimable,
         complete: !walked.stopped,
     }
+}
+
+/// The claim, and the machine as this walk sees it.
+struct Asking<'a> {
+    claim: &'a Claim<'a>,
+    outside: Outside,
 }
 
 /// One subtree's contribution.
@@ -159,7 +225,7 @@ struct Claimed {
 fn walk(
     dir: &Path,
     how: Claimed,
-    claim: &Claim<'_>,
+    asking: &Asking<'_>,
     cancel: &AtomicBool,
     running: &AtomicU64,
     finished: &(dyn Fn(Finished<'_>) + Sync),
@@ -178,9 +244,9 @@ fn walk(
     // it. Inside something already claimed there is nothing left to decide, and
     // outside every rule's root there is nothing that could be decided.
     let claimed = how.itself || how.above;
-    let testing = !claimed && !claim.rules.prunes(dir);
+    let testing = !claimed && !asking.claim.rules.prunes(dir);
 
-    let Some(level) = level(dir, testing.then_some(claim), cancel) else {
+    let Some(level) = level(dir, testing.then_some(asking), cancel) else {
         // An unreadable directory is a zero, not a cancellation: the answer is
         // complete, it just does not include what could not be read.
         finished(Finished {
@@ -218,7 +284,7 @@ fn walk(
                     itself: sub_claimed,
                     above: claimed,
                 },
-                claim,
+                asking,
                 cancel,
                 running,
                 finished,
@@ -275,13 +341,13 @@ struct Level {
 
 /// One directory's own contents, or `None` when it cannot be read.
 ///
-/// `claim` is `Some` only where a rule could reach: asking otherwise would cost
+/// `asking` is `Some` only where a rule could reach: asking otherwise would cost
 /// a glob match per entry for an answer that is already known to be no.
 ///
 /// The cancel flag is read as it goes: a directory of a hundred thousand files
 /// is a hundred thousand `stat` calls, and stopping only at the end of that is
 /// not stopping.
-fn level(dir: &Path, claim: Option<&Claim<'_>>, cancel: &AtomicBool) -> Option<Level> {
+fn level(dir: &Path, asking: Option<&Asking<'_>>, cancel: &AtomicBool) -> Option<Level> {
     let listing = std::fs::read_dir(dir).ok()?;
 
     // The whole listing is read before any rule is asked, because
@@ -312,7 +378,7 @@ fn level(dir: &Path, claim: Option<&Claim<'_>>, cancel: &AtomicBool) -> Option<L
 
         // A file is stated for its bytes; a directory only when a rule might ask
         // how old it is.
-        let metadata = if is_dir && claim.is_none() {
+        let metadata = if is_dir && asking.is_none() {
             None
         } else {
             entry.metadata().ok()
@@ -323,7 +389,7 @@ fn level(dir: &Path, claim: Option<&Claim<'_>>, cancel: &AtomicBool) -> Option<L
         };
         allocated += bytes;
 
-        if claim.is_some() {
+        if asking.is_some() {
             names.push(entry.file_name());
         }
         rows.push(Row {
@@ -334,7 +400,7 @@ fn level(dir: &Path, claim: Option<&Claim<'_>>, cancel: &AtomicBool) -> Option<L
         });
     }
 
-    let Some(claim) = claim else {
+    let Some(Asking { claim, outside }) = asking else {
         return Some(Level {
             allocated,
             reclaimable: 0,
@@ -354,12 +420,19 @@ fn level(dir: &Path, claim: Option<&Claim<'_>>, cancel: &AtomicBool) -> Option<L
     for row in rows {
         // The same question `detect` asks, answered the same way — so a figure
         // on screen and a candidate in a plan cannot disagree.
+        let inside = OnDisk {
+            path: &row.path,
+            cancel,
+        };
+        let file = OneFile(Some(row.bytes));
+        let contents: &dyn Contents = if row.is_dir { &inside } else { &file };
         let claimed = claim.rules.state(
             &row.path,
             &Facts {
                 is_dir: row.is_dir,
                 modified: row.modified,
-                untouched_inside: &|since| untouched_inside(&row.path, since, cancel),
+                contents,
+                outside: Some(outside),
                 now: claim.now,
                 any_sibling: &any_sibling,
             },
@@ -927,5 +1000,80 @@ mod tests {
             with_link.allocated,
             without.allocated
         );
+    }
+
+    /// The browser asks the disk what `detect` asks the scan.
+    #[test]
+    fn the_disk_and_the_scan_say_the_same_of_a_when() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cache = dir.path().join("cache");
+        std::fs::create_dir_all(cache.join("deep/er")).expect("mkdir");
+        std::fs::write(cache.join("deep/er/blob.bin"), vec![b'x'; 64 << 10]).expect("write");
+
+        let tree = crate::scan(&crate::ScanOptions {
+            root: dir.path().to_path_buf(),
+            ..Default::default()
+        });
+        for (when, claimed) in [
+            ("dir.size >= 64K", true),
+            ("dir.size > 1M", false),
+            (r#"contains("deep/*/blob.bin")"#, true),
+            (r#"contains("deep/er/")"#, true),
+            (r#"contains("er/")"#, false),
+            ("dir.age < 1d", true),
+            ("dir.age >= 1d", false),
+            ("disk.free > 1K", true),
+            ("disk.free < 1K", false),
+            ("git.clean", true),
+        ] {
+            let includes = vec!["**/cache/".to_owned()];
+            let rules = Rules::new(
+                vec![Rule {
+                    name: "cache".into(),
+                    parts: vec![Part {
+                        when: Some(crate::When::new(when, &includes).expect(when)),
+                        includes,
+                        ..Part::default()
+                    }],
+                    ..Rule::default()
+                }],
+                &UserDirs::default(),
+            )
+            .expect("compiles")
+            .reading_free_space(std::sync::Arc::new(|_| Some(1 << 30)));
+
+            let now = SystemTime::now();
+            let found = crate::detect(
+                &tree,
+                &crate::DetectOptions {
+                    rules: rules.clone(),
+                    now,
+                },
+            );
+            let measured = measure(
+                dir.path(),
+                &Claim {
+                    rules: &rules,
+                    now,
+                    claimed: false,
+                },
+                &never(),
+                &|_| {},
+            );
+            assert_eq!(!found.is_empty(), claimed, "the scan: {when}");
+            assert_eq!(measured.reclaimable > 0, claimed, "the disk: {when}");
+        }
+    }
+
+    #[test]
+    fn a_cancelled_look_inside_is_no_answer() {
+        let dir = fixture();
+        let inside = OnDisk {
+            path: dir.path(),
+            cancel: &AtomicBool::new(true),
+        };
+        assert_eq!(inside.allocated(), None);
+        assert_eq!(inside.contains(&|_, _| true), None);
+        assert_eq!(inside.untouched(SystemTime::now()), None);
     }
 }

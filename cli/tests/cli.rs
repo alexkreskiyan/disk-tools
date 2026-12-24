@@ -704,7 +704,13 @@ fn preview_json_is_one_document_on_stdout() {
 fn clean_json_reports_what_it_did() {
     let dir = cleanable_dir();
 
-    let output = run(&["clean", dir.path().to_str().expect("utf8"), "--json"]);
+    // `--purge`, or every run of the tests would leave a fixture in the Trash.
+    let output = run(&[
+        "clean",
+        dir.path().to_str().expect("utf8"),
+        "--json",
+        "--purge",
+    ]);
 
     assert!(output.status.success(), "{:?}", output.status);
     let value: serde_json::Value =
@@ -2630,5 +2636,74 @@ clean-rules:
     assert_eq!(
         planned(dir.path(), config, &["--older-than", "30d"]),
         ["idle old"]
+    );
+}
+
+/// One rule over `cache/` directories, asking `when`.
+fn with_when(home: &Path, when: &str) -> std::path::PathBuf {
+    let config = home.join("when.yml");
+    std::fs::write(
+        &config,
+        format!(
+            "clean-rules:\n  - name: caches\n    tier: purge\n    parts:\n      - root: \"*\"\n        \
+             includes: \"**/cache/\"\n        requires: marker\n        when: {when}\n"
+        ),
+    )
+    .expect("write config");
+    config
+}
+
+#[test]
+fn a_when_decides_what_is_removed() {
+    let home = isolated();
+    let root = tempfile::tempdir().expect("tempdir");
+    for (project, bytes) in [("big", 300_000), ("small", 10)] {
+        let cache = root.path().join(project).join("cache");
+        std::fs::create_dir_all(&cache).expect("mkdir");
+        std::fs::write(cache.join("blob"), vec![b'x'; bytes]).expect("write");
+        std::fs::write(root.path().join(project).join("marker"), "").expect("write");
+    }
+    let config = with_when(
+        home.path(),
+        "dir.size > 200K and disk.free > 0K and git.clean",
+    );
+    let args = [
+        "clean",
+        "--config",
+        config.to_str().expect("utf-8"),
+        root.path().to_str().expect("utf-8"),
+    ];
+
+    let explained = spawn(&[&args[..], &["--explain"]].concat(), home.path())
+        .output()
+        .expect("run");
+    let said = String::from_utf8_lossy(&explained.stdout);
+    assert!(
+        said.contains(
+            r#"when beside("marker") and dir.size > 200K and disk.free > 0K and git.clean"#
+        ),
+        "{said}"
+    );
+    assert!(root.path().join("big/cache").exists(), "only explained");
+
+    let output = spawn(&args, home.path()).output().expect("run");
+    assert!(output.status.success(), "{output:?}");
+    assert!(!root.path().join("big/cache").exists());
+    assert!(root.path().join("small/cache").exists());
+}
+
+#[test]
+fn a_when_that_makes_no_sense_stops_before_anything_is_walked() {
+    let home = isolated();
+    let config = with_when(home.path(), "dir.size > 30d");
+    let config = config.to_str().expect("utf-8");
+    let output = spawn(&["clean", "--config", config, "/"], home.path())
+        .output()
+        .expect("run");
+    assert_eq!(output.status.code(), Some(2));
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        said.contains("^^^ a duration, and `dir.size` is a size"),
+        "{said}"
     );
 }

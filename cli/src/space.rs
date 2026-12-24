@@ -7,11 +7,12 @@
 //! stands beside the total and does not replace it.
 
 use crate::render::tree::format_size;
-use disk_tools_core::Candidate;
+use disk_tools_core::{Candidate, FreeSpace};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// One volume something was removed from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -74,6 +75,11 @@ fn free_on(root: &Path) -> std::io::Result<u64> {
         let _ = rustix::fs::syncfs(&root);
     }
     fs4::available_space(root)
+}
+
+/// For `disk.free` in a rule. Asked once for a match, so without the sync above.
+pub fn reader() -> FreeSpace {
+    Arc::new(|path| fs4::available_space(path).ok())
 }
 
 /// What tells two volumes apart.

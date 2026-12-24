@@ -2,4 +2,5 @@
 
 # DT-14-expressions
 
+- [Spec: DT-14](spec.md) — The specification of DT-14: Rule expressions and when
 - [Rule expressions and when](task.md) — 0.11.0: a typed expression language, parsed and compiled at start; when on a part, unknown reads as no, the old keys as shorthand.

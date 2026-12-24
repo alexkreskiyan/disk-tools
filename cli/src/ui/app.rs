@@ -23,7 +23,9 @@ use super::listing::{self, Entry};
 use super::measure::Sizer;
 use super::removal::Removal;
 use super::sort::{Applied, Order, sort};
-use disk_tools_core::{CleanOptions, DetectOptions, Facts, Rules, State, UserDirs};
+use disk_tools_core::{
+    CleanOptions, DetectOptions, Facts, OneFile, Rules, State, Unseen, UserDirs,
+};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -503,14 +505,16 @@ impl App {
                     // not on screen.
                     return State::Untracked;
                 }
+                let file = OneFile(entry.size);
                 self.rules.state(
                     &self.cwd.join(&entry.name),
                     &Facts {
                         is_dir: entry.is_dir,
                         modified: entry.modified,
-                        // Unknown here, so a no: the walk answers, and
-                        // `apply_sizes` puts it on the row.
-                        untouched_inside: &|_| false,
+                        // What is in a directory is unknown here, and so a no:
+                        // the walk answers, and `apply_sizes` puts it on the row.
+                        contents: if entry.is_dir { &Unseen } else { &file },
+                        outside: None,
                         now: self.now,
                         any_sibling: &any_sibling,
                     },
@@ -551,7 +555,8 @@ impl App {
             &Facts {
                 is_dir: true,
                 modified: self.here.modified,
-                untouched_inside: &|_| false,
+                contents: &Unseen,
+                outside: None,
                 now: self.now,
                 any_sibling: &any_sibling,
             },
@@ -1055,7 +1060,8 @@ mod tests {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while std::time::Instant::now() < deadline {
             app.absorb_sizes();
-            if app.entries().iter().all(|entry| !entry.measuring) {
+            // The hidden rows too: one may be measured after the last on screen.
+            if app.listed.iter().all(|entry| !entry.measuring) {
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
