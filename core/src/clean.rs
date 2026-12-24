@@ -16,7 +16,7 @@
 use crate::detect::{DetectOptions, detect};
 use crate::expr::Step;
 use crate::git;
-use crate::paths::{is_within, normalize_lexically, under_root};
+use crate::paths::{holds_root, is_within, normalize_lexically, under_root};
 use crate::rules::{Part, UserDirs};
 use crate::sweep::{self, Swept, SweptEntry};
 use crate::tree::{ScanNode, ScanTree};
@@ -395,7 +395,15 @@ pub fn plan(tree: &ScanTree, options: &CleanOptions) -> CleanPlan {
         let part = options.detect.rules.part_at(detection.part);
         let rule = options.detect.rules.rule_at(detection.part);
 
-        if is_denied(&detection.path, &denied) {
+        // A rule that takes entries has each of them asked by itself, so it may
+        // stand on a directory that could not go whole.
+        let steps = options.detect.rules.steps_of(detection.part);
+        let whole = steps
+            .as_ref()
+            .is_none_or(|steps| steps.iter().any(|step| matches!(step, Step::Whole)));
+        if is_denied(&detection.path, &denied)
+            || (whole && is_denied_whole(&detection.path, &denied))
+        {
             excluded.push(Excluded {
                 path: detection.path,
                 reason: ExcludeReason::Denylisted,
@@ -416,7 +424,7 @@ pub fn plan(tree: &ScanTree, options: &CleanOptions) -> CleanPlan {
         let mut actions = Vec::new();
         let mut going: Vec<&ScanNode> = node.into_iter().collect();
         let mut threshold = None;
-        if let Some(steps) = options.detect.rules.steps_of(detection.part) {
+        if let Some(steps) = steps {
             let acting = Acting {
                 node,
                 now: options.detect.now,
@@ -636,7 +644,7 @@ impl<'a> Acting<'a> {
         });
         // The match was let through; what is in it may still be protected.
         going.retain(|node| {
-            let protected = is_denied(&node.path, self.denied);
+            let protected = is_denied_whole(&node.path, self.denied);
             if protected {
                 worked.protected.push(Excluded {
                     path: node.path.clone(),
@@ -800,6 +808,20 @@ fn is_denied(path: &Path, absolute: &[PathBuf]) -> bool {
 fn matches_denylist(path: &Path, absolute: &[PathBuf]) -> bool {
     DENIED_ROOTS.iter().any(|root| under_root(path, root))
         || absolute.iter().any(|root| is_within(path, root))
+}
+
+/// May this not go **whole**: is it protected, or is something inside it?
+///
+/// Removing a directory removes what is in it: a rule that takes the whole of
+/// `~/Library` would take `Application Support` along without ever naming it.
+/// Such a directory is refused rather than emptied around the protected part —
+/// nobody asked for half of it. Both forms of the path, as in [`is_denied`].
+fn is_denied_whole(path: &Path, absolute: &[PathBuf]) -> bool {
+    let holds = |path: &Path| {
+        DENIED_ROOTS.iter().any(|root| holds_root(path, root))
+            || absolute.iter().any(|root| is_within(root, path))
+    };
+    is_denied(path, absolute) || holds(path) || holds(&normalize_lexically(path))
 }
 
 /// Is this build output whose project has uncommitted work?
@@ -1035,6 +1057,52 @@ mod tests {
                 paths(&plan)
             );
             assert_eq!(plan.reclaimable, 0, "{case} must contribute nothing");
+        }
+    }
+
+    /// Taking a directory takes what is in it, so a match **above** a protected
+    /// directory is refused as well: `~/Library` would carry `Application
+    /// Support` away without the plan ever naming it.
+    #[test]
+    fn a_match_that_holds_a_protected_directory_is_refused() {
+        for (home, taken) in [
+            ("/home/me", "/home/me/Library"),
+            ("/home/me", "/home/me"),
+            ("/home/me", "/Library"),
+            ("/node_modules/me", "/node_modules"),
+        ] {
+            let (root, name) = taken.rsplit_once('/').expect("absolute");
+            let root = if root.is_empty() { "/" } else { root };
+            let whole = Rule {
+                name: "whole".into(),
+                tier: Tier::Purge,
+                parts: vec![Part {
+                    root: Some(root.into()),
+                    includes: vec![format!("{name}/")],
+                    ..Part::default()
+                }],
+                ..Rule::default()
+            };
+            let plan = plan(
+                &tree(dir(root, vec![dir(taken, vec![])])),
+                &with(
+                    UserDirs {
+                        home: Some(PathBuf::from(home)),
+                        ..UserDirs::default()
+                    },
+                    vec![whole],
+                ),
+            );
+
+            assert!(plan.candidates.is_empty(), "{taken}: {:?}", paths(&plan));
+            assert_eq!(
+                plan.excluded,
+                vec![Excluded {
+                    path: PathBuf::from(taken),
+                    reason: ExcludeReason::Denylisted,
+                }],
+                "{taken}"
+            );
         }
     }
 
@@ -2669,6 +2737,27 @@ mod tests {
         assert_eq!(found.excluded.len(), 1);
         assert_eq!(found.excluded[0].path, Path::new(support));
         assert_eq!(found.excluded[0].reason, ExcludeReason::Denylisted);
+    }
+
+    /// An entry goes whole, so one with something protected inside stays; and so
+    /// does a match whose rule ends by removing it.
+    #[test]
+    fn an_entry_that_holds_something_protected_stays() {
+        let support = "/home/me/Library/Application Support";
+        let library = dir("/home/me/Library", vec![dir(support, vec![])]);
+        let tree = tree(dir(
+            "/home",
+            vec![dir("/home/me", vec![library, dir("/home/me/Logs", vec![])])],
+        ));
+        let entries = r#"remove(entries("*/"))"#;
+        let found = plan(&tree, &thinning("/home/me", "**/me/", &[entries]));
+        assert_eq!(inside(&found), ["/home/me/Logs"]);
+        assert_eq!(found.excluded[0].path, Path::new("/home/me/Library"));
+
+        let actions = [entries, "remove(dir)"];
+        let found = plan(&tree, &thinning("/home/me", "**/me/", &actions));
+        assert_eq!(found.candidates, []);
+        assert_eq!(found.excluded[0].path, Path::new("/home/me"));
     }
 
     /// The browser: it is claimed, it does not go, and no broader rule gets it.
