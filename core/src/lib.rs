@@ -57,7 +57,7 @@ pub use dup_rules::{DuplicateRule, DuplicateRules, Pool, builtin_duplicate_rules
 pub use duplicates::{
     Copy, DuplicateGroup, DuplicateOptions, Duplicates, Hashed, Keep, Searched, duplicates,
 };
-pub use measure::{Claim, Finished, Measured, measure};
+pub use measure::{Claim, Finished, Measured, measure, untouched_inside};
 pub use options::ScanOptions;
 pub use rules::{
     AnySibling, Dropped, Facts, NameTest, Part, Rule, RuleError, Rules, State, Tier, UserDirs, Why,

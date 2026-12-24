@@ -34,8 +34,9 @@
 //! directory — thousands a second on a warm cache — and this throttles that to
 //! something a screen can use, because the core reads no clock and should not.
 
-use disk_tools_core::{Claim, Finished, Rules, measure};
+use disk_tools_core::{Claim, Facts, Finished, Rules, State, measure, untouched_inside};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
@@ -52,6 +53,8 @@ const TICK: Duration = Duration::from_millis(80);
 pub struct Sizes {
     pub allocated: u64,
     pub reclaimable: u64,
+    /// A rule claims the directory itself.
+    pub claimed: bool,
 }
 
 /// What one walk has to say, batched.
@@ -187,6 +190,14 @@ impl Sizer {
         self.known.get(path).map(|sizes| sizes.reclaimable)
     }
 
+    /// Whether a rule turned out to claim `path` itself.
+    ///
+    /// For an `older-than` rule only the walk can say: a directory is as old as
+    /// the newest thing in it, and the screen's thread does not go and look.
+    pub fn is_claimed(&self, path: &Path) -> bool {
+        self.known.get(path).is_some_and(|sizes| sizes.claimed)
+    }
+
     /// Whether a walk that will produce `path` is queued or under way.
     ///
     /// An ancestor being walked counts: that walk reaches here on its way, and
@@ -250,6 +261,7 @@ impl Sizer {
         let post = self.post.clone();
 
         std::thread::spawn(move || {
+            let mut beside = None;
             loop {
                 let (next, claimed, rules, now, epoch) = {
                     let mut work = work.lock().expect("no panics under this lock");
@@ -282,6 +294,7 @@ impl Sizer {
                             Sizes {
                                 allocated: done.allocated,
                                 reclaimable: done.reclaimable,
+                                claimed: done.claimed,
                             },
                         ));
                         batch.2 = done.running_total;
@@ -301,7 +314,7 @@ impl Sizer {
                     let claim = Claim {
                         rules: &rules,
                         now,
-                        claimed,
+                        claimed: claimed || by_age(&next, &rules, now, &cancel, &mut beside),
                     };
                     measure(&next, &claim, &cancel, &report)
                 };
@@ -381,6 +394,41 @@ impl Drop for Sizer {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// The names in one directory, kept while the rows asked about are all in it.
+type Beside = Option<(PathBuf, Vec<OsString>)>;
+
+/// Does a rule claim `path` once its contents are asked for their dates?
+///
+/// The rest was settled by the listing, so with no such rule there is nothing to
+/// ask again.
+fn by_age(
+    path: &Path,
+    rules: &Rules,
+    now: SystemTime,
+    cancel: &AtomicBool,
+    beside: &mut Beside,
+) -> bool {
+    let Some(parent) = path.parent().filter(|_| rules.wants_age()) else {
+        return false;
+    };
+    if beside.as_ref().is_none_or(|(dir, _)| dir != parent) {
+        *beside = Some((parent.to_path_buf(), super::app::names_in(parent)));
+    }
+    let names = beside.as_ref().map_or(&[][..], |(_, names)| names);
+    let modified = std::fs::symlink_metadata(path).and_then(|metadata| metadata.modified());
+    let state = rules.state(
+        path,
+        &Facts {
+            is_dir: true,
+            modified: modified.ok(),
+            untouched_inside: &|since| untouched_inside(path, since, cancel),
+            now,
+            any_sibling: &|wanted| names.iter().any(|name| wanted(name)),
+        },
+    );
+    state == State::Included
 }
 
 #[cfg(test)]

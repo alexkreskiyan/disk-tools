@@ -687,8 +687,8 @@ impl Rules {
     /// on screen and a candidate in a plan cannot come to different conclusions
     /// about the same directory. Every predicate here is answered from facts the
     /// caller already has: `requires_sibling` from the directory listing it just
-    /// read, `older_than` from the entry's own mtime. Nothing here touches the
-    /// filesystem.
+    /// read, `older_than` from the dates of the entry and of what is in it.
+    /// Nothing here touches the filesystem.
     ///
     /// `requires_clean_repo` is **not** among them. It is not a question about
     /// whether a rule claims a path — `detect` claims it either way — but about
@@ -706,7 +706,14 @@ impl Rules {
         !self
             .part_at(index)
             .older_than
-            .is_some_and(|older_than| !is_older(facts.modified, older_than, facts.now))
+            .is_some_and(|older_than| !is_older(facts, older_than))
+    }
+
+    /// Does any part in force ask how old a match is?
+    ///
+    /// For a caller that would have to walk a directory to answer.
+    pub fn wants_age(&self) -> bool {
+        (0..self.owner.len()).any(|part| self.part_at(part).older_than.is_some())
     }
 
     /// Does any rule in force ask about the names beside a path?
@@ -789,7 +796,17 @@ impl Rules {
 /// should have to build a third representation to ask a question.
 pub struct Facts<'a> {
     pub is_dir: bool,
+    /// The entry's own date.
     pub modified: Option<SystemTime>,
+
+    /// Is nothing inside this directory dated after that moment?
+    ///
+    /// Asked of a directory alone, and only when its own date is old enough:
+    /// that one moves when an entry directly in it comes or goes, and a file
+    /// rewritten every hour deeper down leaves it as it was. A caller that cannot
+    /// tell says no, since an age nobody knows matches nothing.
+    pub untouched_inside: &'a dyn Fn(SystemTime) -> bool,
+
     /// Supplied by the caller — this crate reads no clock.
     pub now: SystemTime,
 
@@ -809,21 +826,19 @@ pub type AnySibling<'a> = &'a dyn Fn(NameTest<'_>) -> bool;
 
 /// Has this been untouched for at least `older_than`?
 ///
-/// A directory is judged on its **own** mtime: a directory's timestamp moves
-/// when its entries change, and that is precisely the "still in use" evidence
-/// wanted.
-fn is_older(modified: Option<SystemTime>, older_than: Duration, now: SystemTime) -> bool {
+/// A directory is as old as the newest thing in it, itself included.
+fn is_older(facts: &Facts<'_>, older_than: Duration) -> bool {
     // Absence of evidence is not evidence of age. Every entry on a filesystem
     // that reports no timestamp would otherwise become a deletion candidate.
-    let Some(modified) = modified else {
+    let Some(modified) = facts.modified else {
         return false;
     };
-    let Some(threshold) = now.checked_sub(older_than) else {
+    let Some(threshold) = facts.now.checked_sub(older_than) else {
         return false;
     };
 
     // "Older or exactly equal" — the boundary is inclusive.
-    modified <= threshold
+    modified <= threshold && (!facts.is_dir || (facts.untouched_inside)(threshold))
 }
 
 /// What the rules say about a path.
@@ -1084,6 +1099,7 @@ mod tests {
         rules.state(
             Path::new(path),
             &Facts {
+                untouched_inside: &|_| false,
                 is_dir,
                 modified: None,
                 now: now(),
@@ -1097,6 +1113,7 @@ mod tests {
         rules.state(
             Path::new(path),
             &Facts {
+                untouched_inside: &|_| false,
                 is_dir: true,
                 modified: None,
                 now: now(),
@@ -2082,6 +2099,7 @@ mod tests {
             rules.state(
                 Path::new("/home/me/Downloads/thing.iso"),
                 &Facts {
+                    untouched_inside: &|_| false,
                     is_dir: false,
                     modified: Some(modified),
                     now: now(),
@@ -2128,5 +2146,40 @@ mod tests {
         .collect();
 
         assert_eq!(labels, ["untracked", "in scope", "included", "excluded"]);
+    }
+
+    /// The rule that a browser may colour a directory by its own date, or `clean`
+    /// take one, is gone: both ask what is inside.
+    #[test]
+    fn a_directory_is_no_older_than_what_is_in_it() {
+        const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+        let stale = {
+            let mut base = rule("stale", &["**/cache/"]);
+            base.parts[0].older_than = Some(30 * DAY);
+            base
+        };
+        let rules = Rules::new(vec![stale], &UserDirs::default()).expect("compiles");
+        assert!(rules.wants_age());
+        assert!(!Rules::builtin(&UserDirs::default()).wants_age());
+
+        let state = |own: u32, untouched: bool| {
+            rules.state(
+                Path::new("/p/cache"),
+                &Facts {
+                    is_dir: true,
+                    modified: Some(now() - own * DAY),
+                    untouched_inside: &|since| {
+                        assert_eq!(since, now() - 30 * DAY);
+                        assert!(own >= 30, "a walk for a directory known to be fresh");
+                        untouched
+                    },
+                    now: now(),
+                    any_sibling: &|_| false,
+                },
+            )
+        };
+        assert_eq!(state(40, true), State::Included);
+        assert_eq!(state(40, false), State::InScope);
+        assert_eq!(state(10, true), State::InScope);
     }
 }

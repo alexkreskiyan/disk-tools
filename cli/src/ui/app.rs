@@ -508,6 +508,9 @@ impl App {
                     &Facts {
                         is_dir: entry.is_dir,
                         modified: entry.modified,
+                        // Unknown here, so a no: the walk answers, and
+                        // `apply_sizes` puts it on the row.
+                        untouched_inside: &|_| false,
                         now: self.now,
                         any_sibling: &any_sibling,
                     },
@@ -539,11 +542,16 @@ impl App {
         };
         let any_sibling = |wanted: &dyn Fn(&OsStr) -> bool| beside.iter().any(|name| wanted(name));
 
+        // Known if it was measured as a row, before being opened.
+        if self.sizer.is_claimed(&self.cwd) {
+            return State::Included;
+        }
         self.rules.state(
             &self.cwd,
             &Facts {
                 is_dir: true,
                 modified: self.here.modified,
+                untouched_inside: &|_| false,
                 now: self.now,
                 any_sibling: &any_sibling,
             },
@@ -776,6 +784,9 @@ fn apply_sizes(cwd: &Path, sizer: &Sizer, rows: &mut [Entry]) {
         let path = cwd.join(&entry.name);
         entry.size = sizer.size_of(&path);
         entry.measuring = sizer.is_measuring(&path);
+        if sizer.is_claimed(&path) {
+            entry.state = State::Included;
+        }
         entry.reclaimable = if entry.state == State::Included {
             // A rule claims the whole thing, so whatever it comes to is what
             // goes. No walk has to say so, and the figure is right from the
@@ -791,7 +802,7 @@ fn apply_sizes(cwd: &Path, sizer: &Sizer, rows: &mut [Entry]) {
 ///
 /// Names only — no `metadata` call — because the only question being asked of
 /// them is what they are called.
-fn names_in(dir: &Path) -> Vec<OsString> {
+pub(super) fn names_in(dir: &Path) -> Vec<OsString> {
     std::fs::read_dir(dir)
         .map(|listing| listing.flatten().map(|entry| entry.file_name()).collect())
         .unwrap_or_default()
@@ -2097,5 +2108,62 @@ mod tests {
         );
         app.leave();
         assert_eq!(app.cwd(), Path::new("/"));
+    }
+
+    /// Two directories with one old date of their own. The row says what `clean`
+    /// would take, and says it only when the walk has looked inside.
+    #[cfg(unix)]
+    #[test]
+    fn a_row_is_claimed_by_age_once_the_walk_has_seen_its_contents() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let old = SystemTime::now() - std::time::Duration::from_secs(90 * 86400);
+        for name in ["busy", "idle"] {
+            let path = dir.path().join(name);
+            std::fs::create_dir(&path).expect("mkdir");
+            std::fs::write(path.join("f"), "content").expect("write");
+            let mut dated = vec![path.clone()];
+            if name == "idle" {
+                dated.push(path.join("f"));
+            }
+            for path in dated {
+                let file = std::fs::File::open(path).expect("open");
+                file.set_modified(old).expect("date");
+            }
+        }
+        let rules = Rules::new(
+            vec![disk_tools_core::Rule {
+                name: "stale".into(),
+                parts: vec![Part {
+                    includes: vec!["**/busy/".into(), "**/idle/".into()],
+                    older_than: Some(std::time::Duration::from_secs(30 * 86400)),
+                    ..Part::default()
+                }],
+                ..Rule::default()
+            }],
+            &UserDirs::default(),
+        )
+        .expect("compiles");
+        let mut app =
+            App::open(dir.path(), rules, SystemTime::now(), UserDirs::default()).expect("open");
+        let row = |app: &App, name: &str| {
+            let rows = app.entries().iter();
+            let row = rows.clone().find(|entry| entry.name == name);
+            let row = row.expect("listed");
+            (row.state, row.reclaimable, row.size)
+        };
+        assert_eq!(row(&app, "idle").0, State::InScope, "nobody has looked yet");
+
+        await_sizes(&mut app);
+
+        let (state, reclaimable, size) = row(&app, "idle");
+        assert_eq!(state, State::Included);
+        assert_eq!(reclaimable, size);
+        assert_eq!(row(&app, "busy").0, State::InScope);
+        assert_eq!(row(&app, "busy").1, Some(0));
+
+        // Opened, it is still what its row said.
+        point_at(&mut app, "idle");
+        app.enter();
+        assert_eq!(app.here().state, State::Included);
     }
 }

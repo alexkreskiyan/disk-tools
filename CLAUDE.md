@@ -239,6 +239,9 @@ Invariants worth keeping in mind:
   `names()` and `get()` that can never match, which is exactly the "my rule is
   not running" state the browser must be able to tell from "my rule does not
   cover this".
+- **`older-than` asks about the newest date inside** (`Facts::untouched_inside`). `detect` answers from
+  the tree; the sizing worker from the disk; the screen's thread never does, says `InScope`, and takes
+  `Included` from the worker (`Finished::claimed`).
 - **A sweep dates a Cargo unit by whether its fingerprint was read, and dates alone do not say.** APFS
   moves an access time only while it is older than the modification time. `sweep::watch` sets it back,
   so the next read shows; the last date known to be in use is the fingerprint directory's mtime.

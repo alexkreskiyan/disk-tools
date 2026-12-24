@@ -431,6 +431,8 @@ fn collect(
     let facts = Facts {
         is_dir: false,
         modified: node.modified,
+        // Never asked: this is a file.
+        untouched_inside: &|_| false,
         now: options.detect.now,
         any_sibling: &|wanted| {
             siblings

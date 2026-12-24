@@ -2585,3 +2585,50 @@ fn a_directory_being_built_in_is_not_swept() {
     let dead = "target/debug/deps/libdead-bbbbbbbbbbbbbbbb.rlib";
     assert!(tree.join(dead).exists());
 }
+
+// ---- age -----------------------------------------------------------------------
+
+/// `busy` and `idle` both have an old date of their own; in `busy` a file two
+/// levels down was written now.
+#[cfg(unix)]
+#[test]
+fn a_directory_with_something_fresh_in_it_is_not_old() {
+    use std::time::{Duration, SystemTime};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let tree = dir.path().join("tree");
+    let old = SystemTime::now() - Duration::from_secs(90 * 86400);
+    let age = |path: &Path| {
+        let file = std::fs::File::open(path).expect("open");
+        file.set_modified(old).expect("date");
+    };
+    for name in ["busy", "idle"] {
+        let inner = tree.join(name).join("inner");
+        std::fs::create_dir_all(&inner).expect("mkdir");
+        std::fs::write(inner.join("f"), "content").expect("write");
+        if name == "idle" {
+            age(&inner.join("f"));
+        }
+        age(&inner);
+        age(&tree.join(name));
+    }
+    let config = dir.path().join("config.yml");
+    std::fs::write(
+        &config,
+        r#"
+clean-rules:
+  - name: stale
+    tier: purge
+    parts: [{ root: "*", includes: ["**/busy/", "**/idle/"], older-than: 30d }]
+"#,
+    )
+    .expect("write");
+    let config = config.to_str().expect("utf8");
+    assert_eq!(planned(dir.path(), config, &[]), ["idle stale"]);
+
+    // The flag's own rule goes on into what it no longer takes whole.
+    std::fs::write(config, "clean-rules: []").expect("write");
+    assert_eq!(
+        planned(dir.path(), config, &["--older-than", "30d"]),
+        ["idle old"]
+    );
+}

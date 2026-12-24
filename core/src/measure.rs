@@ -84,8 +84,32 @@ pub struct Finished<'a> {
     pub allocated: u64,
     /// What the rules claim within it. Final in the same way.
     pub reclaimable: u64,
+    /// A rule claims this directory itself — not only something above it, inside
+    /// which nothing is asked.
+    pub claimed: bool,
     /// Bytes counted anywhere in this walk so far, for a figure that climbs.
     pub running_total: u64,
+}
+
+/// Is nothing inside `dir`, at any depth, dated after `since`?
+///
+/// The browser's half of the question `detect` answers from the scan it holds.
+/// Reads the disk, and stops at the first thing newer. What cannot be listed is
+/// passed over, as a scan passes over it; a date that cannot be read is a no, and
+/// so is being cancelled.
+pub fn untouched_inside(dir: &Path, since: SystemTime, cancel: &AtomicBool) -> bool {
+    if cancel.load(Ordering::Relaxed) {
+        return false;
+    }
+    let Ok(listing) = std::fs::read_dir(dir) else {
+        return true;
+    };
+    listing.flatten().all(|entry| {
+        let modified = entry.metadata().and_then(|metadata| metadata.modified());
+        modified.is_ok_and(|at| at <= since)
+            && (!entry.file_type().is_ok_and(|kind| kind.is_dir())
+                || untouched_inside(&entry.path(), since, cancel))
+    })
 }
 
 /// Total allocated bytes under `root` and what the rules claim of them,
@@ -105,7 +129,11 @@ pub fn measure(
     finished: &(dyn Fn(Finished<'_>) + Sync),
 ) -> Measured {
     let running = AtomicU64::new(0);
-    let walked = walk(root, claim.claimed, claim, cancel, &running, finished);
+    let claimed = Claimed {
+        itself: claim.claimed,
+        above: false,
+    };
+    let walked = walk(root, claimed, claim, cancel, &running, finished);
 
     Measured {
         allocated: walked.allocated,
@@ -121,9 +149,16 @@ struct Walked {
     stopped: bool,
 }
 
+/// How a directory comes to be claimed.
+#[derive(Clone, Copy)]
+struct Claimed {
+    itself: bool,
+    above: bool,
+}
+
 fn walk(
     dir: &Path,
-    claimed: bool,
+    how: Claimed,
     claim: &Claim<'_>,
     cancel: &AtomicBool,
     running: &AtomicU64,
@@ -142,6 +177,7 @@ fn walk(
     // One comparison per directory in place of a glob match per entry beneath
     // it. Inside something already claimed there is nothing left to decide, and
     // outside every rule's root there is nothing that could be decided.
+    let claimed = how.itself || how.above;
     let testing = !claimed && !claim.rules.prunes(dir);
 
     let Some(level) = level(dir, testing.then_some(claim), cancel) else {
@@ -151,6 +187,7 @@ fn walk(
             path: dir,
             allocated: 0,
             reclaimable: 0,
+            claimed: how.itself,
             running_total: running.load(Ordering::Relaxed),
         });
         return Walked {
@@ -177,7 +214,10 @@ fn walk(
         .map(|(subdir, sub_claimed)| {
             walk(
                 &subdir,
-                claimed || sub_claimed,
+                Claimed {
+                    itself: sub_claimed,
+                    above: claimed,
+                },
                 claim,
                 cancel,
                 running,
@@ -209,6 +249,7 @@ fn walk(
             path: dir,
             allocated,
             reclaimable,
+            claimed: how.itself,
             running_total: running.load(Ordering::Relaxed),
         });
     }
@@ -318,6 +359,7 @@ fn level(dir: &Path, claim: Option<&Claim<'_>>, cancel: &AtomicBool) -> Option<L
             &Facts {
                 is_dir: row.is_dir,
                 modified: row.modified,
+                untouched_inside: &|since| untouched_inside(&row.path, since, cancel),
                 now: claim.now,
                 any_sibling: &any_sibling,
             },
