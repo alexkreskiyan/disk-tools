@@ -874,6 +874,12 @@ two lines per rule is the cheaper side of that.
 | `requires-clean-repo` | skip a match whose repository has uncommitted work |
 | `older-than`, `min-size` | this part only, so "old `bin/`, any `obj/`" is sayable |
 
+**`older-than` asks about everything inside.** A directory is as old as the newest thing in it, at any
+depth, so one file written yesterday keeps the whole directory. Before 0.10 only the directory's own
+date counted, and that one moves only when an entry directly in it comes or goes: a cache in daily use
+could look months old. `--older-than` follows the same rule, and goes on into a directory it does not
+take whole. In the browser such a row gets its colour when its size arrives.
+
 A rule in the file replaces the built-ins, and an absent `requires-clean-repo` means `false`. So a
 `purge` rule that claims what a built-in guards, such as `**/target/`, and does not mention the key is
 named on stderr at every run. Write `true` or `false` and the message ends.

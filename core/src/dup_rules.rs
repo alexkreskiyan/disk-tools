@@ -247,6 +247,7 @@ mod tests {
 
     fn facts<'a>(siblings: &'a [&'a str]) -> Facts<'a> {
         Facts {
+            untouched_inside: &|_| false,
             is_dir: false,
             modified: None,
             now: std::time::SystemTime::UNIX_EPOCH,

@@ -147,6 +147,7 @@ fn claim(
     let facts = Facts {
         is_dir: node.is_dir,
         modified: node.modified,
+        untouched_inside: &|since| untouched(&node.children, since),
         now: options.now,
         any_sibling: &|wanted| any_sibling(siblings, wanted),
     };
@@ -163,6 +164,13 @@ fn claim(
     }
 
     None
+}
+
+/// Is nothing here, at any depth, dated after `since`? No, if a date is missing.
+fn untouched(nodes: &[ScanNode], since: SystemTime) -> bool {
+    nodes
+        .iter()
+        .all(|node| node.modified.is_some_and(|at| at <= since) && untouched(&node.children, since))
 }
 
 /// Is any name in this level accepted by `wanted`?

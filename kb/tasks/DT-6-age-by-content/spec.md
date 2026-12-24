@@ -22,9 +22,10 @@ A directory is as old as the newest date among itself and everything in it. A fi
   whose other predicates hold.
 - `--older-than` goes the same way: a directory with one fresh file in it is no longer taken whole, and
   the pass goes on into it.
-- A date nobody recorded anywhere in the subtree makes its age unknown, which matches nothing.
-- The browser holds one directory at a time and no dates below it. How it colours a directory under an
-  `older-than` rule has to be settled with this task; it must not say more than `clean` would take.
+- A date missing anywhere in the subtree makes its age unknown, which matches nothing.
+- The browser holds one directory at a time and no dates below it, and its thread must not walk. The
+  sizing worker asks the question again with the contents read, stopping at the first fresh entry. Until
+  it answers the row is in scope: it may say less than `clean` would take, never more.
 
 ## Acceptance
 
