@@ -168,7 +168,7 @@ mod tests {
     fn candidates_of_one_volume_are_one_line() {
         let dir = tempfile::tempdir().expect("tempdir");
         let candidate = |name: &str| Candidate {
-            swept: None,
+            actions: Vec::new(),
             path: dir.path().join(name),
             rule: "rule".into(),
             tier: disk_tools_core::Tier::Purge,

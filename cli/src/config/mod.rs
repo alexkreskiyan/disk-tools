@@ -21,7 +21,7 @@
 
 use crate::args::{parse_duration, parse_size};
 use disk_tools_core::{
-    DuplicateRule, Keep, Part, Rule, Sweep, Tier, UserDirs, When, builtin_duplicate_rules,
+    Clean, DuplicateRule, Keep, Part, Rule, Sweep, Tier, UserDirs, When, builtin_duplicate_rules,
     builtin_rules,
 };
 use serde::Deserialize;
@@ -147,6 +147,10 @@ duplicates:
 #   sweep     take only what is unused inside a Cargo build directory, and leave
 #             the directory: `{ kind: cargo, unused-for: 3d, keep-under: 10G }`.
 #             Needs `tier: purge`.
+#
+# On the rule, `clean` says what goes when it is not the whole match:
+#
+#   clean: remove(entries("*/").except(newest=3))
 #
 # No pattern may leave its root: `..` is refused wherever it appears.
 #
@@ -587,7 +591,11 @@ fn unguarded(rules: &[RuleEntry]) -> Vec<String> {
 
     let mut said = Vec::new();
     for rule in rules {
-        if rule.tier.as_deref() != Some("purge") || rule.enabled == Some(false) {
+        // A `clean` leaves the directory, or its author has said to take it.
+        if rule.tier.as_deref() != Some("purge")
+            || rule.enabled == Some(false)
+            || rule.clean.is_some()
+        {
             continue;
         }
         for (at, part) in rule.parts.iter().flatten().enumerate() {
@@ -716,8 +724,14 @@ fn convert(entries: Vec<RuleEntry>) -> Result<Vec<Rule>, String> {
             converted.push(convert_part(part, &format!("{where_}, part #{}", at + 1))?);
         }
 
+        let clean = entry
+            .clean
+            .map(|actions| clean(&actions.into_vec(), &converted, &where_))
+            .transpose()?;
+
         rules.push(Rule {
             name,
+            clean,
             tier: entry
                 .tier
                 .map(|word| tier(&word, &format!("{where_}: `tier`")))
@@ -732,7 +746,10 @@ fn convert(entries: Vec<RuleEntry>) -> Result<Vec<Rule>, String> {
         let rule = rules.last().expect("just pushed");
         // Thousands of loose objects are nothing anyone could put back, and
         // Finder would take minutes over them.
-        if rule.tier != Tier::Purge && rule.parts.iter().any(|part| part.sweep.is_some()) {
+        if rule.tier != Tier::Purge
+            && (rule.parts.iter().any(|part| part.sweep.is_some())
+                || rule.clean.as_ref().is_some_and(Clean::sweeps))
+        {
             return Err(format!(
                 "rule `{}`: a rule that sweeps has to say `tier: purge` — what it takes is \
                  compiled again, not put back",
@@ -764,6 +781,12 @@ fn convert_duplicates(entries: Vec<DupRuleEntry>) -> Result<Vec<DuplicateRule>, 
         if rules.iter().any(|rule| rule.name == name) {
             return Err(format!(
                 "{where_}: duplicate name; each rule needs its own, since that is what the report refers to"
+            ));
+        }
+
+        if entry.clean.is_some() {
+            return Err(format!(
+                "{where_}: `clean` cannot apply here — what goes is every copy but the kept one"
             ));
         }
 
@@ -926,6 +949,26 @@ fn convert_part(entry: PartEntry, where_: &str) -> Result<Part, String> {
     })
 }
 
+fn clean(actions: &[String], parts: &[Part], where_: &str) -> Result<Clean, String> {
+    if parts.iter().any(|part| part.sweep.is_some()) {
+        return Err(format!(
+            "{where_}: `sweep` is short for `clean: cargo.unused(…)`; say one of them"
+        ));
+    }
+    let includes: Vec<_> = parts
+        .iter()
+        .flat_map(|part| part.includes.clone())
+        .collect();
+    Clean::new(actions, &includes).map_err(|(at, err)| {
+        let which = match actions.len() {
+            0 | 1 => String::new(),
+            _ => format!(" #{}", at + 1),
+        };
+        let text = actions.get(at).map_or("", String::as_str);
+        format!("{where_}, `clean`{which}:\n{}", err.pointing_into(text))
+    })
+}
+
 fn sweep(entry: SweepEntry, where_: &str) -> Result<Sweep, String> {
     match entry.kind.as_deref() {
         Some("cargo") => {}
@@ -1067,6 +1110,7 @@ struct RuleEntry {
     enabled: Option<bool>,
     on_request: Option<bool>,
     tags: Option<Strings>,
+    clean: Option<Strings>,
     parts: Option<Vec<PartEntry>>,
 
     // Everything a rule used to carry itself, kept only to say where it went.
@@ -1096,6 +1140,7 @@ struct DupRuleEntry {
     tags: Option<Strings>,
     keep: Option<String>,
     keep_in: Option<Strings>,
+    clean: Option<serde::de::IgnoredAny>,
     parts: Option<Vec<PartEntry>>,
 }
 
@@ -1349,6 +1394,7 @@ clean-rules:
         assert_eq!(
             rules[0],
             Rule {
+                clean: None,
                 on_request: false,
                 name: "mine".into(),
                 tier: Tier::Trash,
@@ -2158,5 +2204,68 @@ clean-rules:
         let said = of("src/main.rs");
         assert!(said[0].contains("`src/main.rs`"), "{said:?}");
         assert!(of("Cargo.toml").is_empty());
+    }
+
+    fn with_clean(tier: &str, part: &str, clean: &str) -> Result<Config, ConfigError> {
+        read(&format!(
+            "clean-rules:\n  - name: mine\n    tier: {tier}\n    parts:\n      - root: \"*\"\n        \
+             includes: \"**/cache/\"\n{part}    clean: {clean}\n"
+        ))
+    }
+
+    #[test]
+    fn a_clean_is_one_action_or_a_list() {
+        for (written, understood) in [
+            (
+                r#"remove(entries("*/").except(newest=3))"#,
+                vec![r#"remove(entries("*/").except(newest=3))"#],
+            ),
+            (
+                "[cargo.unused(1w), remove(entries(\"*.log\"))]",
+                vec!["cargo.unused(7d)", r#"remove(entries("*.log"))"#],
+            ),
+        ] {
+            // A flow list would split at the commas inside, so a list is written
+            // down the page.
+            let written = match written.strip_prefix('[') {
+                Some(_) => "\n      - cargo.unused(1w)\n      - remove(entries(\"*.log\"))",
+                None => written,
+            };
+            let config = with_clean("purge", "", written).expect(written);
+            let clean = config.rules[0].clean.as_ref().expect("a clean");
+            assert_eq!(clean.texts(), understood);
+        }
+    }
+
+    #[test]
+    fn a_clean_that_cannot_be_is_refused() {
+        for (tier, part, clean, named) in [
+            (
+                "purge",
+                "",
+                "remove(dir.parent)",
+                "    remove(dir.parent)\n           ^^^^^^^^^^ a path",
+            ),
+            ("trash", "", "cargo.unused(3d)", "`tier: purge`"),
+            (
+                "purge",
+                "        sweep: { kind: cargo, unused-for: 3d }\n",
+                "remove(dir)",
+                "say one of them",
+            ),
+            (
+                "purge",
+                "",
+                "\n      - remove(dir)\n      - remove()",
+                "`clean` #2",
+            ),
+            ("purge", "", "[]", "does nothing"),
+        ] {
+            let said = with_clean(tier, part, clean).expect_err(clean).to_string();
+            assert!(said.contains(named), "{clean}: {said}");
+        }
+        let on_a_pool = "duplicate-rules:\n  - name: mine\n    clean: remove(dir)\n    parts:\n      - root: \"*\"\n        includes: \"x\"\n";
+        let said = read(on_a_pool).expect_err("refused").to_string();
+        assert!(said.contains("`clean` cannot apply"), "{said}");
     }
 }

@@ -2,4 +2,5 @@
 
 # DT-15-clean-actions
 
+- [Spec: DT-15](spec.md) — The specification of DT-15: What a rule does to a match: clean
 - [What a rule does to a match: clean](task.md) — 0.11.0: clean on a rule returns a plan: remove, entries with older and except, and cargo.unused.

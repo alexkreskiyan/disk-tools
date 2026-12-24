@@ -578,7 +578,7 @@ fn listed(args: &[Arg]) -> String {
 }
 
 /// In the largest unit that divides it, so nothing is rounded.
-fn size(bytes: u64) -> String {
+pub(crate) fn size(bytes: u64) -> String {
     for (unit, name) in [(1 << 40, 'T'), (1 << 30, 'G'), (1 << 20, 'M')] {
         if bytes >= unit && bytes.is_multiple_of(unit) {
             return format!("{}{name}", bytes / unit);

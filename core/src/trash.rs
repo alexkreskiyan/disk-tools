@@ -19,7 +19,7 @@
 
 use crate::clean::{Candidate, CleanPlan};
 use crate::paths::is_within;
-use crate::sweep::Swept;
+use crate::sweep::{Swept, SweptEntry};
 use std::path::{Path, PathBuf};
 
 /// Why one path could not be moved to the trash.
@@ -88,9 +88,12 @@ pub struct CleanOutcome {
     /// Deleted outright. Nothing to put back.
     pub purged: Reclaimed,
 
-    /// Still there, and smaller: what a sweep took from inside each. Not to be put
+    /// Still there, and smaller: what was destroyed inside each. Not to be put
     /// back either.
     pub swept: Reclaimed,
+
+    /// Still there, and smaller: what went to the trash from inside each.
+    pub thinned: Reclaimed,
 
     /// Paths still where they were, each with what the OS said.
     pub failed: Vec<TrashFailure>,
@@ -109,13 +112,16 @@ impl CleanOutcome {
 
     /// How many.
     pub fn count(&self) -> usize {
-        self.trashed.paths.len() + self.purged.paths.len() + self.swept.paths.len()
+        self.trashed.paths.len()
+            + self.purged.paths.len()
+            + self.swept.paths.len()
+            + self.thinned.paths.len()
     }
 
     /// All of them added up, for a caller that has decided the distinction
     /// does not matter to what it is saying.
     pub fn reclaimed(&self) -> u64 {
-        self.trashed.bytes + self.purged.bytes + self.swept.bytes
+        self.trashed.bytes + self.purged.bytes + self.swept.bytes + self.thinned.bytes
     }
 }
 
@@ -135,7 +141,7 @@ pub fn apply(plan: &CleanPlan, mut progress: impl FnMut(&Candidate)) -> CleanOut
     let (sweeping, whole): (Vec<&Candidate>, Vec<&Candidate>) = plan
         .candidates
         .iter()
-        .partition(|candidate| candidate.swept.is_some());
+        .partition(|candidate| !candidate.actions.is_empty());
     let (purging, trashing): (Vec<&Candidate>, Vec<&Candidate>) =
         whole.into_iter().partition(|candidate| candidate.purge);
 
@@ -145,9 +151,12 @@ pub fn apply(plan: &CleanPlan, mut progress: impl FnMut(&Candidate)) -> CleanOut
     // function that destroys things, so it checks rather than trusts.
     trash_all(&trashing, &mut outcome, &mut progress);
     purge_all(&purging, &mut outcome, &mut progress, purge);
+    let (sweeping, thinning): (Vec<&Candidate>, Vec<&Candidate>) =
+        sweeping.into_iter().partition(|candidate| candidate.purge);
+    thin_all(&thinning, &mut outcome, &mut progress);
     for candidate in sweeping {
         progress(candidate);
-        if let Some(swept) = &candidate.swept {
+        for swept in candidate.inside() {
             sweep_one(&candidate.path, swept, &mut outcome);
         }
     }
@@ -158,6 +167,43 @@ pub fn apply(plan: &CleanPlan, mut progress: impl FnMut(&Candidate)) -> CleanOut
 /// from the unused. Removes nothing; for `clean` to call, never `preview`.
 pub fn watch(plan: &CleanPlan, now: std::time::SystemTime) {
     crate::sweep::watch(&plan.unwatched, now);
+}
+
+/// Move to the trash what the plan named inside each candidate: in one call for
+/// all of them, and one by one when that fails, as [`trash_all`] does and for the
+/// same reasons.
+fn thin_all(
+    candidates: &[&Candidate],
+    outcome: &mut CleanOutcome,
+    mut progress: impl FnMut(&Candidate),
+) {
+    let entries = |candidate: &&Candidate| -> Vec<SweptEntry> {
+        let inside = candidate.inside().flat_map(|swept| &swept.entries);
+        inside.cloned().collect()
+    };
+    candidates.iter().for_each(|candidate| progress(candidate));
+    let all: Vec<SweptEntry> = candidates.iter().flat_map(entries).collect();
+    if all.is_empty() {
+        return;
+    }
+    let at_once = trash::delete_all(all.iter().map(|entry| &entry.path)).is_ok();
+    for candidate in candidates {
+        let mut freed = None;
+        for entry in entries(candidate) {
+            match if at_once {
+                Ok(())
+            } else {
+                move_to_trash(&entry.path)
+            } {
+                Ok(()) => *freed.get_or_insert(0) += entry.allocated,
+                Err(failure) => outcome.failed.push(failure),
+            }
+        }
+        if let Some(freed) = freed {
+            outcome.thinned.paths.push(candidate.path.clone());
+            outcome.thinned.bytes += freed;
+        }
+    }
 }
 
 /// Take from inside `path` what the plan named, holding off Cargo meanwhile.
@@ -365,7 +411,7 @@ mod tests {
 
     fn candidate(path: &str, allocated: u64) -> Candidate {
         Candidate {
-            swept: None,
+            actions: Vec::new(),
             path: PathBuf::from(path),
             rule: "node-modules".into(),
             tier: crate::Tier::Trash,
@@ -429,6 +475,59 @@ mod tests {
         );
         assert_eq!(outcome.count(), 0);
         assert!(!outcome.is_complete(), "a failed run is not complete");
+    }
+
+    fn thinned(path: &str, entries: &[&Path], purge: bool) -> Candidate {
+        Candidate {
+            actions: vec![crate::Action::Inside(Swept {
+                entries: entries
+                    .iter()
+                    .map(|path| SweptEntry {
+                        path: path.to_path_buf(),
+                        allocated: 100,
+                    })
+                    .collect(),
+                ..Swept::default()
+            })],
+            purge,
+            ..candidate(path, 100 * entries.len() as u64)
+        }
+    }
+
+    /// Nothing here can be trashed, so nothing is; each entry is named.
+    #[test]
+    fn an_entry_that_would_not_go_is_named_and_not_counted() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (one, two) = (dir.path().join("one"), dir.path().join("two"));
+        let top = dir.path().to_str().expect("utf8");
+        let plan = plan_of(vec![thinned(top, &[&one, &two], false)]);
+
+        let outcome = apply(&plan, |_| {});
+
+        assert_eq!(outcome.failed.len(), 2, "{outcome:?}");
+        assert_eq!((outcome.count(), outcome.reclaimed()), (0, 0));
+    }
+
+    #[test]
+    #[ignore = "moves real files to the OS trash"]
+    fn entries_go_to_the_trash_and_the_directory_stays() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let probe = dir.path().join("probe");
+        std::fs::write(&probe, "x").expect("write");
+        if !trashed_or_skipped(&probe) {
+            return;
+        }
+        let (gone, kept) = (dir.path().join("gone"), dir.path().join("kept"));
+        std::fs::write(&gone, "x").expect("write");
+        std::fs::write(&kept, "x").expect("write");
+        let top = dir.path().to_str().expect("utf8");
+
+        let outcome = apply(&plan_of(vec![thinned(top, &[&gone], false)]), |_| {});
+
+        assert!(outcome.is_complete(), "{outcome:?}");
+        assert_eq!(outcome.thinned.paths, [dir.path()]);
+        assert_eq!(outcome.thinned.bytes, 100);
+        assert!(!gone.exists() && kept.exists());
     }
 
     /// Every failure names its own path and carries something showable — a

@@ -325,7 +325,7 @@ mod tests {
 
     fn candidate(rule: &str, purge: bool, allocated: u64) -> Candidate {
         Candidate {
-            swept: None,
+            actions: Vec::new(),
             path: PathBuf::from(format!("/p/{rule}")),
             rule: rule.into(),
             tier: if purge { Tier::Purge } else { Tier::Confirm },

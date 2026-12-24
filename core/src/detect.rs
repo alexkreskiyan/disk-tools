@@ -190,7 +190,7 @@ impl Contents for Scanned<'_> {
 
 /// Is nothing here, at any depth, dated after `since`? Unknown when a date is
 /// missing and nothing else says no.
-fn untouched(nodes: &[ScanNode], since: SystemTime) -> Option<bool> {
+pub(crate) fn untouched(nodes: &[ScanNode], since: SystemTime) -> Option<bool> {
     let mut answer = Some(true);
     for node in nodes {
         for one in [

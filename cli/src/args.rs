@@ -881,15 +881,15 @@ impl Args {
     }
 }
 
-/// The rules as the browser uses them: without the parts that sweep.
+/// The rules as the browser uses them: what leaves its match standing claims it
+/// and takes nothing.
 ///
 /// It colours a directory by whether `D` would take it, and counts its bytes as
-/// what would be freed. Of a swept one neither is true.
-pub fn browsing(mut rules: Vec<Rule>, dirs: &UserDirs) -> Result<Rules, RuleError> {
-    for rule in &mut rules {
-        rule.parts.retain(|part| part.sweep.is_none());
-    }
-    Ok(Rules::new(rules, dirs)?.reading_free_space(crate::space::reader()))
+/// what would be freed. Of one that stays neither is true.
+pub fn browsing(rules: Vec<Rule>, dirs: &UserDirs) -> Result<Rules, RuleError> {
+    Ok(Rules::new(rules, dirs)?
+        .reading_free_space(crate::space::reader())
+        .taking_whole())
 }
 
 /// `--rule` and `--tag`, as typed.

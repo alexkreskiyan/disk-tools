@@ -689,6 +689,7 @@ fn shared_was_removed(planned: &CleanPlan, outcome: &CleanOutcome) -> bool {
             && outcome
                 .removed()
                 .chain(&outcome.swept.paths)
+                .chain(&outcome.thinned.paths)
                 .any(|gone| *gone == candidate.path)
     })
 }
@@ -721,7 +722,7 @@ mod tests {
 
     fn candidate(path: &str, shared: bool) -> Candidate {
         Candidate {
-            swept: None,
+            actions: Vec::new(),
             path: PathBuf::from(path),
             rule: "node-modules".into(),
             tier: Tier::Trash,
@@ -744,6 +745,7 @@ mod tests {
     fn outcome(removed: &[&str], failed: &[&str]) -> CleanOutcome {
         CleanOutcome {
             swept: Reclaimed::default(),
+            thinned: Reclaimed::default(),
             trashed: Reclaimed {
                 paths: removed.iter().map(PathBuf::from).collect(),
                 bytes: 0,

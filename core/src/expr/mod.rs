@@ -10,8 +10,11 @@
 //! answers `Option`, `None` survives `not`, and only a plain yes takes a match.
 
 mod check;
+mod clean;
 mod parse;
 
+pub use clean::Clean;
+pub(crate) use clean::{Step, sweep_text};
 pub use parse::ExprError;
 
 use crate::git::{self, RepoState};
@@ -152,19 +155,7 @@ impl When {
     /// speaks of a `dir` or of a `file`.
     pub fn new(text: &str, includes: &[String]) -> Result<Self, ExprError> {
         let node = parse::parse(text)?;
-        let directories = includes.iter().filter(|it| it.ends_with('/')).count();
-        let subject = match directories {
-            0 => check::Subject::File,
-            all if all == includes.len() => check::Subject::Dir,
-            _ => {
-                return Err(ExprError {
-                    at: 0..text.trim_end().len(),
-                    message: "`includes` names both directories (`…/`) and files here; make two \
-                              parts of them"
-                        .into(),
-                });
-            }
-        };
+        let subject = check::Subject::of(includes, text)?;
         Ok(When {
             test: check::condition(&node, subject)?,
             // Joined to the shorthand with `and`, so an `or` keeps its brackets.
