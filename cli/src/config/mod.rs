@@ -151,6 +151,10 @@ duplicates:
 # On the rule, `clean` says what goes when it is not the whole match:
 #
 #   clean: remove(entries("*/").except(newest=3))
+#   clean: run("cargo", "sweep", "--time", "14", in=dir.parent)
+#
+# `run` starts a program, without a shell, and never under `preview`. A rule of
+# `clean` alone, without `parts`, runs once.
 #
 # No pattern may leave its root: `..` is refused wherever it appears.
 #
@@ -712,8 +716,10 @@ fn convert(entries: Vec<RuleEntry>) -> Result<Vec<Rule>, String> {
             }
         }
 
+        // Without the key a rule is about no path, and only runs something.
+        let alone = entry.parts.is_none() && entry.clean.is_some();
         let parts = entry.parts.unwrap_or_default();
-        if parts.is_empty() {
+        if parts.is_empty() && !alone {
             return Err(format!(
                 "{where_}: `parts` is required and must not be empty. A node is claimed when it satisfies any one of them:\n{EXAMPLE}"
             ));
@@ -753,6 +759,13 @@ fn convert(entries: Vec<RuleEntry>) -> Result<Vec<Rule>, String> {
             return Err(format!(
                 "rule `{}`: a rule that sweeps has to say `tier: purge` — what it takes is \
                  compiled again, not put back",
+                rule.name
+            ));
+        }
+        if rule.tier == Tier::Trash && rule.clean.as_ref().is_some_and(Clean::runs) {
+            return Err(format!(
+                "rule `{}`: a rule that runs a command cannot say `tier: trash` — what a command \
+                 deletes is not put back. `confirm` asks before it runs, `purge` does not",
                 rule.name
             ));
         }
@@ -2267,5 +2280,24 @@ clean-rules:
         let on_a_pool = "duplicate-rules:\n  - name: mine\n    clean: remove(dir)\n    parts:\n      - root: \"*\"\n        includes: \"x\"\n";
         let said = read(on_a_pool).expect_err("refused").to_string();
         assert!(said.contains("`clean` cannot apply"), "{said}");
+    }
+
+    #[test]
+    fn a_rule_without_parts_runs_something() {
+        let rule = |rest: &str| read(&format!("clean-rules:\n  - name: docker\n    {rest}\n"));
+        let config = rule(r#"clean: run("docker", "image", "prune", "-af", if_ok=["docker", "info"], timeout=10min)"#)
+            .expect("reads");
+        assert!(config.rules[0].parts.is_empty());
+        for (rest, named) in [
+            ("clean: remove(dir)", "no `parts`"),
+            ("tier: trash\n    clean: run(\"docker\")", "`tier: trash`"),
+            (
+                "parts: []\n    clean: run(\"docker\")",
+                "`parts` is required",
+            ),
+        ] {
+            let said = rule(rest).expect_err(rest).to_string();
+            assert!(said.contains(named), "{rest}: {said}");
+        }
     }
 }

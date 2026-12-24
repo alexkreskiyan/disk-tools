@@ -17,7 +17,7 @@
 //! only one behind the feature. Deciding *what* to remove ([`crate::clean`])
 //! needs nothing from it, so a consumer can plan without being able to apply.
 
-use crate::clean::{Candidate, CleanPlan};
+use crate::clean::{Action, Candidate, CleanPlan, Command};
 use crate::paths::is_within;
 use crate::sweep::{Swept, SweptEntry};
 use std::path::{Path, PathBuf};
@@ -97,12 +97,37 @@ pub struct CleanOutcome {
 
     /// Paths still where they were, each with what the OS said.
     pub failed: Vec<TrashFailure>,
+
+    /// The commands of the plan, and how each ended.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub ran: Vec<Ran>,
+}
+
+/// One command, after it was its turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Ran {
+    pub rule: String,
+    pub command: Command,
+    pub ended: Ended,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+pub enum Ended {
+    Done,
+    /// Never started, for a reason that is no failure: a Docker that is not
+    /// running has nothing to clean.
+    Skipped(String),
+    Failed(String),
 }
 
 impl CleanOutcome {
     /// Did anything fail? The caller turns this into an exit code.
     pub fn is_complete(&self) -> bool {
-        self.failed.is_empty()
+        let failed = |ran: &Ran| matches!(ran.ended, Ended::Failed(_));
+        self.failed.is_empty() && !self.ran.iter().any(failed)
     }
 
     /// Every path that went, whichever way it went. A swept one did not.
@@ -137,10 +162,28 @@ impl CleanOutcome {
 /// Trashing is batched — on macOS each backend call is an `osascript`
 /// round-trip to Finder, ~230 ms whatever the size — so the two groups are
 /// partitioned once and each removed its own way.
-pub fn apply(plan: &CleanPlan, mut progress: impl FnMut(&Candidate)) -> CleanOutcome {
-    let (sweeping, whole): (Vec<&Candidate>, Vec<&Candidate>) = plan
+///
+/// Starts no command: one in the plan is a failure here. See [`apply_running`].
+pub fn apply(plan: &CleanPlan, progress: impl FnMut(&Candidate)) -> CleanOutcome {
+    let refuse = |_: &Command| Ended::Failed("commands are not run from here".into());
+    apply_running(plan, refuse, progress)
+}
+
+/// [`apply`], with `run` starting the commands.
+///
+/// They come after everything this removes itself. The actions of one match are
+/// done in order, and one that did not succeed is the last of them.
+pub fn apply_running(
+    plan: &CleanPlan,
+    mut run: impl FnMut(&Command) -> Ended,
+    mut progress: impl FnMut(&Candidate),
+) -> CleanOutcome {
+    let (running, plain): (Vec<&Candidate>, Vec<&Candidate>) = plan
         .candidates
         .iter()
+        .partition(|candidate| candidate.commands().next().is_some());
+    let (sweeping, whole): (Vec<&Candidate>, Vec<&Candidate>) = plain
+        .into_iter()
         .partition(|candidate| !candidate.actions.is_empty());
     let (purging, trashing): (Vec<&Candidate>, Vec<&Candidate>) =
         whole.into_iter().partition(|candidate| candidate.purge);
@@ -160,7 +203,58 @@ pub fn apply(plan: &CleanPlan, mut progress: impl FnMut(&Candidate)) -> CleanOut
             sweep_one(&candidate.path, swept, &mut outcome);
         }
     }
+    for candidate in running {
+        progress(candidate);
+        in_order(candidate, &mut outcome, &mut run);
+    }
     outcome
+}
+
+fn in_order(
+    candidate: &Candidate,
+    outcome: &mut CleanOutcome,
+    run: &mut impl FnMut(&Command) -> Ended,
+) {
+    for action in &candidate.actions {
+        let failures = outcome.failed.len();
+        // One action as a candidate, so that it goes the way any other would.
+        let alone = |actions: Vec<Action>, allocated| Candidate {
+            actions,
+            allocated,
+            ..candidate.clone()
+        };
+        match action {
+            Action::Run(command) => {
+                let ended = run(command);
+                let done = ended == Ended::Done;
+                outcome.ran.push(Ran {
+                    rule: candidate.rule.clone(),
+                    command: command.clone(),
+                    ended,
+                });
+                if !done {
+                    return;
+                }
+            }
+            Action::Inside(swept) if candidate.purge => {
+                sweep_one(&candidate.path, swept, outcome);
+            }
+            Action::Inside(_) => {
+                thin_all(&[&alone(vec![action.clone()], 0)], outcome, |_| {});
+            }
+            Action::Whole => {
+                let one = alone(Vec::new(), candidate.allocated);
+                if candidate.purge {
+                    purge_all(&[&one], outcome, |_| {}, purge);
+                } else {
+                    trash_all(&[&one], outcome, |_| {});
+                }
+            }
+        }
+        if outcome.failed.len() > failures {
+            return;
+        }
+    }
 }
 
 /// Date the fingerprints the plan found, so that the next sweep can tell the used
@@ -276,8 +370,9 @@ fn trash_all(
 
     let paths: Vec<&Path> = attempting.iter().map(|c| c.path.as_path()).collect();
     if trash::delete_all(&paths).is_ok() {
-        outcome.trashed.paths = attempting.iter().map(|c| c.path.clone()).collect();
-        outcome.trashed.bytes = attempting.iter().map(|c| c.allocated).sum();
+        let paths = attempting.iter().map(|c| c.path.clone());
+        outcome.trashed.paths.extend(paths);
+        outcome.trashed.bytes += attempting.iter().map(|c| c.allocated).sum::<u64>();
         return;
     }
 
@@ -528,6 +623,73 @@ mod tests {
         assert_eq!(outcome.thinned.paths, [dir.path()]);
         assert_eq!(outcome.thinned.bytes, 100);
         assert!(!gone.exists() && kept.exists());
+    }
+
+    /// Around one command: something goes before it, and the rest after it.
+    #[test]
+    fn what_did_not_succeed_is_the_last_thing_done_to_a_match() {
+        for (ended, second_goes) in [
+            (Ended::Done, true),
+            (Ended::Skipped("no".into()), false),
+            (Ended::Failed("no".into()), false),
+        ] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let (first, second) = (dir.path().join("first"), dir.path().join("second"));
+            std::fs::write(&first, "x").expect("write");
+            std::fs::write(&second, "x").expect("write");
+            let top = dir.path().to_str().expect("utf8");
+            let take = |path: &Path| thinned(top, &[path], true).actions.remove(0);
+            let command = Command {
+                program: "tool".into(),
+                args: Vec::new(),
+                dir: dir.path().into(),
+                env: Default::default(),
+                timeout_secs: None,
+                if_ok: Vec::new(),
+            };
+            let plan = plan_of(vec![Candidate {
+                actions: vec![take(&first), crate::Action::Run(command), take(&second)],
+                ..doomed(top, 200)
+            }]);
+
+            // Whoever runs no commands says so, and does not pass over them.
+            let mut seen = 0;
+            let outcome = apply_running(
+                &plan,
+                |_| {
+                    seen += 1;
+                    assert!(!first.exists() && second.exists(), "in its place");
+                    ended.clone()
+                },
+                |_| {},
+            );
+
+            assert_eq!(seen, 1);
+            assert_eq!(second.exists(), !second_goes, "{ended:?}");
+            assert_eq!(outcome.ran[0].ended, ended);
+            assert_eq!(outcome.is_complete(), !matches!(ended, Ended::Failed(_)));
+            assert!(dir.path().exists(), "the match itself stays");
+        }
+    }
+
+    #[test]
+    fn a_caller_that_runs_nothing_reports_the_command_as_failed() {
+        let command = Command {
+            program: "tool".into(),
+            args: Vec::new(),
+            dir: "/".into(),
+            env: Default::default(),
+            timeout_secs: None,
+            if_ok: Vec::new(),
+        };
+        let outcome = apply(
+            &plan_of(vec![Candidate {
+                actions: vec![crate::Action::Run(command)],
+                ..candidate("/w", 0)
+            }]),
+            |_| {},
+        );
+        assert!(!outcome.is_complete());
     }
 
     /// Every failure names its own path and carries something showable — a

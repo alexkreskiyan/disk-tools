@@ -232,7 +232,8 @@ pub struct Rule {
     /// What is done to a match. `None` removes it, as the tier says.
     pub clean: Option<Clean>,
 
-    /// Satisfying any of them is satisfying the rule.
+    /// Satisfying any of them is satisfying the rule. Without any, and with a
+    /// `clean`, the rule is about no path and runs once.
     pub parts: Vec<Part>,
 }
 
@@ -394,7 +395,7 @@ impl Rules {
         let mut includes = GlobSetBuilder::new();
         let mut excludes = GlobSetBuilder::new();
 
-        for rule in rules {
+        for mut rule in rules {
             if !rule.enabled {
                 compiled.dropped.push(Dropped {
                     rule: rule.name,
@@ -408,6 +409,17 @@ impl Rules {
                     rule: rule.name,
                     part: None,
                     why: Why::OnRequest,
+                });
+                continue;
+            }
+            let alone = rule.parts.is_empty() && rule.clean.is_some();
+            if let Some(clean) = &mut rule.clean
+                && let Err(token) = clean.settle(dirs, !alone)
+            {
+                compiled.dropped.push(Dropped {
+                    rule: rule.name,
+                    part: None,
+                    why: Why::UnknownRoot(token),
                 });
                 continue;
             }
@@ -480,7 +492,7 @@ impl Rules {
             // anything — which is precisely the "my rule is not running" state
             // the browser has to be able to tell from "my rule does not cover
             // this", and it could not if the rule were still listed.
-            if compiled.owner.len() == before {
+            if compiled.owner.len() == before && !alone {
                 compiled.dropped.push(Dropped {
                     rule: rule.name,
                     part: None,
@@ -554,6 +566,15 @@ impl Rules {
     pub fn taking_whole(mut self) -> Self {
         self.whole_only = true;
         self
+    }
+
+    /// The rules without parts that this run takes from: what they do, they do
+    /// once.
+    pub fn alone(&self) -> impl Iterator<Item = &Rule> {
+        let rules = self.rules.iter().enumerate();
+        rules
+            .filter(|(index, rule)| rule.parts.is_empty() && self.takes(*index))
+            .map(|(_, rule)| rule)
     }
 
     /// What this part takes from inside a match, or `None` when it goes whole.

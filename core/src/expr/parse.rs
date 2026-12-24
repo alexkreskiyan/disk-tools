@@ -13,7 +13,8 @@ use std::time::Duration;
 /// overflow is no way to refuse a file.
 const DEEPEST: usize = 64;
 
-const DAY: u64 = 24 * 60 * 60;
+const HOUR: u64 = 60 * 60;
+const DAY: u64 = 24 * HOUR;
 
 /// What is wrong, and where in the text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -235,24 +236,26 @@ fn number(written: &str, at: Range<usize>) -> Result<Token, ExprError> {
     let too_large = || ExprError::new(at.clone(), "too large");
     let value: u64 = digits.parse().map_err(|_| too_large())?;
     let times = |unit: u64| value.checked_mul(unit).ok_or_else(too_large);
-    let days = |days: u64| {
-        times(days * DAY)
-            .map(Duration::from_secs)
-            .map(Token::Duration)
-    };
+    let long = |unit: u64| times(unit).map(Duration::from_secs).map(Token::Duration);
     match unit {
         "" => Ok(Token::Integer(value)),
         "K" => times(1 << 10).map(Token::Size),
         "M" => times(1 << 20).map(Token::Size),
         "G" => times(1 << 30).map(Token::Size),
         "T" => times(1 << 40).map(Token::Size),
-        "d" => days(1),
-        "w" => days(7),
-        "m" => days(30),
-        "y" => days(365),
+        "s" => long(1),
+        "min" => long(60),
+        "h" => long(HOUR),
+        "d" => long(DAY),
+        "w" => long(7 * DAY),
+        "m" => long(30 * DAY),
+        "y" => long(365 * DAY),
         other => Err(ExprError::new(
             at.start + split..at.end,
-            format!("`{other}` is no unit: a size takes K, M, G or T, a duration d, w, m or y"),
+            format!(
+                "`{other}` is no unit: a size takes K, M, G or T, a duration s, min, h, d, w, m \
+                 (a month) or y"
+            ),
         )),
     }
 }
@@ -587,9 +590,15 @@ pub(crate) fn size(bytes: u64) -> String {
     format!("{}K", bytes >> 10)
 }
 
-/// Days whatever it was written in: a month here is thirty of them.
+/// In days when it is whole ones, a month being thirty of them.
 pub(crate) fn days(duration: Duration) -> String {
-    format!("{}d", duration.as_secs() / DAY)
+    let secs = duration.as_secs();
+    for (unit, name) in [(DAY, "d"), (HOUR, "h"), (60, "min")] {
+        if secs.is_multiple_of(unit) {
+            return format!("{}{name}", secs / unit);
+        }
+    }
+    format!("{secs}s")
 }
 
 pub(crate) fn quoted(text: &str) -> String {
@@ -645,6 +654,10 @@ mod tests {
         assert_eq!(kind("1y"), Kind::Duration(Duration::from_secs(365 * DAY)));
         assert_eq!(kind("1w"), Kind::Duration(Duration::from_secs(7 * DAY)));
         assert_eq!(kind("7"), Kind::Integer(7));
+        assert_eq!(kind("2min"), Kind::Duration(Duration::from_secs(120)));
+        for text in ["90s", "2min", "36h", "3d"] {
+            assert_eq!(shown(text), text);
+        }
         assert_eq!(shown("1536M"), "1536M", "nothing is rounded");
         assert_eq!(shown("1024M"), "1G");
         assert_eq!(shown("3K"), "3K");

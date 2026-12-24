@@ -10,6 +10,7 @@ mod config;
 mod env;
 mod explain;
 mod render;
+mod run;
 mod space;
 mod ui;
 mod version;
@@ -17,8 +18,8 @@ mod version;
 use args::{Args, Cleanup, Environment, Intent, Mode, Report, validate_root};
 use clap::Parser;
 use disk_tools_core::{
-    CleanOutcome, CleanPlan, DuplicateOptions, Duplicates, ScanOptions, ScanTree, Searched,
-    SkippedEntry, apply, duplicates, plan, plan_duplicates, scan,
+    Candidate, CleanOutcome, CleanPlan, DuplicateOptions, Duplicates, ScanOptions, ScanTree,
+    Searched, SkippedEntry, apply_running, duplicates, plan, plan_alone, plan_duplicates, scan,
 };
 use indicatif::ProgressBar;
 use render::clean::{render_clean, render_outcome};
@@ -242,7 +243,13 @@ fn run_clean(cleanup: Cleanup, verbose: bool) -> ExitCode {
         pools: Vec::new(),
     });
 
-    if roots.is_empty() {
+    // What a rule without parts does belongs to a run over the rules' own roots.
+    let alone = match (&cleanup.duplicates, roots_from_rules) {
+        (None, true) => plan_alone(options),
+        _ => CleanPlan::default(),
+    };
+
+    if roots.is_empty() && alone.candidates.is_empty() && alone.filtered_out == 0 {
         // Not an error and not an empty plan. "Nothing to clean" would be a
         // claim about the disk; this is a statement about the configuration, and
         // the two remedies are different things to go and do.
@@ -261,7 +268,9 @@ fn run_clean(cleanup: Cleanup, verbose: bool) -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    if roots_from_rules {
+    if roots.is_empty() {
+        // Commands alone, and nothing to walk.
+    } else if roots_from_rules {
         // Announced only when the rules chose them. The default config roots
         // `user-caches` at the home directory, so a bare `disk-tools clean`
         // walks all of it, and no one should have to guess why it is taking a
@@ -286,7 +295,7 @@ fn run_clean(cleanup: Cleanup, verbose: bool) -> ExitCode {
 
     // The git guard runs a `git status` per repository, so a tree of many
     // projects spends real time after the walk finishes.
-    let mut plans = Vec::with_capacity(roots.len());
+    let mut plans = Vec::with_capacity(roots.len() + 1);
     let mut skipped = Vec::new();
     // Kept **only** when the report will unfold inside a candidate. A tree costs
     // ~630 bytes per entry — 1.4 GB for a home directory — and holding every
@@ -327,6 +336,7 @@ fn run_clean(cleanup: Cleanup, verbose: bool) -> ExitCode {
         }
     }
 
+    plans.push(alone);
     let planned = CleanPlan::merge(plans);
 
     if intent == Intent::Removing {
@@ -494,6 +504,10 @@ fn remove(
             "\n{confirm} {noun} {verb} not regenerable, and nothing was removed.\n\
              Add --safe to take only the regenerable ones, or --yes to take all of them."
         );
+        let running = |c: &&Candidate| c.tier.needs_confirming() && c.commands().next().is_some();
+        if planned.candidates.iter().any(|c| running(&c)) {
+            eprintln!("A rule that runs a command counts as such until it says `tier: purge`.");
+        }
         // The flags were well formed; the invitation was incomplete. That is a
         // usage answer, not an operation that failed.
         return if code == ExitCode::SUCCESS {
@@ -523,7 +537,11 @@ fn remove(
     // The last word before something becomes unrecoverable, and counted from
     // the plan rather than from a flag: after v0.5 a rule can carry `purge` on
     // its own, so a run that destroys things need never have been asked to.
-    let destroying = planned.candidates.iter().filter(|c| c.purge).count();
+    let destroying = planned
+        .candidates
+        .iter()
+        .filter(|c| c.purge && c.removes())
+        .count();
     if destroying > 0 {
         let (noun, verb) = if destroying == 1 {
             ("candidate", "is")
@@ -542,10 +560,16 @@ fn remove(
     // per-item and could show a bar, but two different progress shapes for one
     // command would be its own confusion.
     let spinner = ProgressBar::new_spinner();
-    spinner.set_message(format!("Removing {} items…", planned.candidates.len()));
+    let removing = planned.candidates.iter().filter(|c| c.removes()).count();
+    spinner.set_message(format!("Removing {removing} items…"));
     spinner.enable_steady_tick(Duration::from_millis(100));
     let before = space::Before::read(&planned.candidates);
-    let outcome = apply(planned, |_| {});
+    let mut runner = run::Runner::default();
+    let started = |command: &disk_tools_core::Command| {
+        // What it prints goes to the same screen as the spinner.
+        spinner.suspend(|| runner.run(command))
+    };
+    let outcome = apply_running(planned, started, |_| {});
     let volumes = before.now();
     spinner.finish_and_clear();
 
@@ -746,6 +770,7 @@ mod tests {
         CleanOutcome {
             swept: Reclaimed::default(),
             thinned: Reclaimed::default(),
+            ran: Vec::new(),
             trashed: Reclaimed {
                 paths: removed.iter().map(PathBuf::from).collect(),
                 bytes: 0,

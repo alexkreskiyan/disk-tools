@@ -50,7 +50,10 @@ mod windows_dir;
 
 #[cfg(feature = "duplicates")]
 pub use clean::plan_duplicates;
-pub use clean::{Action, Candidate, CleanOptions, CleanPlan, ExcludeReason, Excluded, Kept, plan};
+pub use clean::{
+    Action, Candidate, CleanOptions, CleanPlan, Command, ExcludeReason, Excluded, Kept, plan,
+    plan_alone,
+};
 pub use detect::{DetectOptions, Detection, detect};
 #[cfg(feature = "duplicates")]
 pub use dup_rules::{DuplicateRule, DuplicateRules, Pool, builtin_duplicate_rules};
@@ -68,7 +71,9 @@ pub use rules::{
 pub use size::allocated_size;
 pub use sweep::{Builds, Sweep, Swept, SweptEntry};
 #[cfg(feature = "trash")]
-pub use trash::{CleanOutcome, Reclaimed, TrashFailure, apply, move_to_trash, watch};
+pub use trash::{
+    CleanOutcome, Ended, Ran, Reclaimed, TrashFailure, apply, apply_running, move_to_trash, watch,
+};
 pub use tree::{ScanNode, ScanTree, SkipReason, SkippedEntry};
 
 /// Scan `options.root` and return a size-annotated tree plus whatever was

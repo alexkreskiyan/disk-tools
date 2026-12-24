@@ -2779,3 +2779,109 @@ clean-rules:
     assert!(!ide.join("v1").exists() && !ide.join("v2").exists());
     assert!(said(&["clean"]).contains("Nothing to clean"));
 }
+
+// ---- run ---------------------------------------------------------------------
+
+/// Two rules: one runs in each `cache/`, one runs once and about no path.
+#[cfg(unix)]
+fn with_commands(home: &Path, tier: &str, script: &str) -> String {
+    let config = home.join("run.yml");
+    let text = format!(
+        r#"
+clean-rules:
+  - name: each
+    tier: {tier}
+    parts:
+      - root: "~/tree"
+        includes: ["**/cache/"]
+    clean: run("sh", "-c", "{script}", "sh", dir, env={{NAME=dir.name}})
+  - name: once
+    tier: {tier}
+    clean: run("sh", "-c", "echo once >> once", in=path("~/tree"))
+  - name: absent
+    tier: {tier}
+    clean: run("disk-tools-no-such-program")
+"#
+    );
+    std::fs::write(&config, text).expect("write");
+    config.to_str().expect("utf-8").to_owned()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_command_runs_under_clean_and_never_under_preview() {
+    let home = isolated();
+    let tree = home.path().join("tree");
+    for project in ["a b", "c"] {
+        std::fs::create_dir_all(tree.join(project).join("cache")).expect("mkdir");
+    }
+    let config = with_commands(home.path(), "purge", "echo $NAME; echo $1 > ../ran");
+    let run = |args: &[&str]| {
+        let args = [args, &["--config", &config]].concat();
+        let output = spawn(&args, home.path()).output().expect("run");
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        (
+            output.status.code(),
+            text(&output.stdout),
+            text(&output.stderr),
+        )
+    };
+    let ran = |project: &str| tree.join(project).join("ran");
+
+    let (code, shown, _) = run(&["preview"]);
+    assert_eq!(code, Some(0));
+    assert!(shown.contains("Commands to run"), "{shown}");
+    assert!(!shown.contains("Reclaimable"), "nobody knows: {shown}");
+    assert!(shown.contains("NAME=cache"), "{shown}");
+    let (_, explained, _) = run(&["clean", "--explain"]);
+    assert!(explained.contains("no parts: runs once"), "{explained}");
+    assert!(!ran("c").exists() && !tree.join("once").exists());
+
+    let (code, done, said) = run(&["clean", "--json"]);
+    assert_eq!(
+        code,
+        Some(0),
+        "a program not installed is no failure: {said}"
+    );
+    let json: serde_json::Value = serde_json::from_str(&done).expect("json alone on stdout");
+    assert_eq!(json["ran"].as_array().map(Vec::len), Some(4), "{json}");
+    assert!(said.contains("cache\n"), "its output is on stderr: {said}");
+    assert!(said.contains("disk-tools: running sh -c"), "{said}");
+    let given = std::fs::read_to_string(ran("a b")).expect("it ran");
+    assert!(
+        given.ends_with("/tree/a b/cache\n"),
+        "one argument: {given}"
+    );
+    let once = || std::fs::read_to_string(tree.join("once")).expect("it ran");
+    assert_eq!(once(), "once\n");
+
+    // About a path, it is about that path.
+    let (code, _, _) = run(&["clean", tree.to_str().expect("utf-8")]);
+    assert_eq!((code, once().as_str()), (Some(0), "once\n"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_command_waits_for_a_yes_and_its_failure_is_the_runs() {
+    let home = isolated();
+    let cache = home.path().join("tree/cache");
+    std::fs::create_dir_all(&cache).expect("mkdir");
+    let config = with_commands(home.path(), "confirm", "touch ran; exit 3");
+    let run = |args: &[&str]| {
+        let args = [args, &["--config", &config]].concat();
+        spawn(&args, home.path()).output().expect("run")
+    };
+
+    let refused = run(&["clean"]);
+    assert_eq!(refused.status.code(), Some(2));
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(said.contains("runs a command counts as such"), "{said}");
+    assert!(!cache.join("ran").exists());
+
+    let failed = run(&["clean", "--yes"]);
+    assert_eq!(failed.status.code(), Some(1));
+    let said = String::from_utf8_lossy(&failed.stdout);
+    assert!(said.contains("Failed: each: sh -c"), "{said}");
+    assert!(said.contains("Skipped: absent:"), "{said}");
+    assert!(said.contains("Ran 1 command."), "{said}");
+}

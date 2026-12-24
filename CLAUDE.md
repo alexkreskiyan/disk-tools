@@ -138,7 +138,7 @@ disc-tools/
 │       ├── rules.rs    # Part / Rule / Rules — one GlobSet over every part; list order is precedence
 │       ├── detect.rs   # the one pass that applies them
 │       ├── expr/       # `when`: parse.rs (the whole grammar), check.rs (ROWS: what may be
-│       │               #   asked), clean.rs (`clean`: steps, entries), mod.rs (three-valued tests, Outside)
+│       │               #   asked), clean.rs (`clean`: steps, entries), run.rs (`run`), mod.rs (three-valued tests, Outside)
 │       ├── git.rs      # is there uncommitted work here?
 │       ├── clean.rs    # denylist, tiers, totals → CleanPlan (both sources). Writes nothing
 │       ├── measure.rs  # one subtree's bytes and its claim; reports each directory as it finishes
@@ -162,6 +162,7 @@ disc-tools/
 │   │   │   ├── measure.rs  # the sizing worker, its queue and its session cache
 │   │   │   └── removal.rs  # `D`: plan on a worker, ask, remove on a worker, say
 │   │   │                   #   only what is true while it runs
+│   │   ├── run.rs      # starts the commands of a `clean`: if_ok, timeout, how it ended
 │   │   ├── space.rs    # free space of each volume, before and after a removal
 │   │   ├── env.rs      # UserDirs + XDG from the environment — what the core refuses
 │   │   └── render/
@@ -338,6 +339,10 @@ Invariants worth keeping in mind:
 - **`clean` decides and does nothing.** `plan` works its steps out into `Candidate.actions`, `preview`
   prints them and `apply` carries them out. Empty means the match goes whole. Entries are collapsed so none
   is in another, and each is held to the denylist by itself.
+- **The core starts no command.** `Action::Run` is data; `apply_running` hands it to the caller's runner,
+  which is `cli/src/run.rs` and reached by `clean` alone. `apply` reports a command as failed.
+- **No test reaches the real Trash** unless it is `#[ignore]`d: the browser's have a stand-in for `apply`
+  (`ui/removal.rs`), a CLI test that removes says `--purge` or `tier: purge`.
 - **The browser takes only whole matches** (`Rules::taking_whole`). A part that leaves its match standing
   goes on claiming, so no broader rule gets the directory there and not on the command line.
 - **A rule that cannot be expressed matches nothing** — disabled, an unresolvable

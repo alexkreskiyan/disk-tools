@@ -928,7 +928,7 @@ rule `rust-stale`, part #1, `when`:
 | `git.clean` | its repository has no uncommitted work, or it is in none |
 
 Joined with `and`, `or`, `not` and parentheses; compared with `<`, `<=`, `>`, `>=`, `==`, `!=`. Sizes are
-whole numbers with `K`, `M`, `G` or `T`, durations with `d`, `w`, `m` (30 days) or `y`. The case matters
+whole numbers with `K`, `M`, `G` or `T`, durations with `s`, `min`, `h`, `d`, `w`, `m` (30 days) or `y`. The case matters
 here: `5M` is a size and `5m` is five months.
 
 A part whose `includes` match files says `file` where this says `dir`. One that matches both has to be
@@ -1008,6 +1008,51 @@ lists them.
 
 The browser counts and removes whole directories. One that a `clean` leaves standing is not offered there,
 and does not fall to a rule further down either.
+
+### Running a command: `run`
+
+Some stores only their own tool can clean. A `clean` may start one:
+
+```yaml
+  - name: rust-stale
+    tier: purge
+    parts:
+      - root: "~/Projects"
+        includes: ["**/target/"]
+        requires: ["Cargo.toml"]
+    clean: run("cargo", "sweep", "--time", "14", in=dir.parent)
+
+  - name: docker-images          # no parts: runs once, about no path
+    tier: purge
+    tags: [nightly]
+    clean: run("docker", "image", "prune", "-af", if_ok=["docker", "info"], timeout=10min)
+```
+
+`run(program, arguments…)` takes strings, the match (`dir`, `dir.parent`, `dir.name`), `path("~/…")`, and
+two joined into one: `"--dir=".then(dir.path)`. After them, by name:
+
+| Argument | Meaning |
+|---|---|
+| `in=dir.parent` | where it runs. Else in the match, beside it when it is a file, or at home for a rule without `parts` |
+| `env={NAME="value"}` | added to the environment |
+| `timeout=10min` | stops it then, which is a failure. At most a day; minutes are `min`, since `m` is a month |
+| `if_ok=["docker", "info"]` | a command that has to succeed first |
+
+- **`preview` starts nothing**, `if_ok` included. It prints each command, where it would run and with what.
+- **The tier decides whether it asks.** `confirm`, the default, needs `--yes`; `purge` runs. `trash` is
+  refused, since what a command deletes is not put back.
+- **No shell.** Each argument is one argument, whatever is in it. Write `run("sh", "-c", "…", "sh", dir)`
+  for a shell, and give it paths as `"$1"`.
+- **Skipped is not failed.** When `if_ok` fails or the program is not installed, the match is skipped and
+  the reason is printed. A command that fails makes the exit code 1. Either way nothing more is done to
+  that match.
+- Its output goes to stderr. What it frees is not in "Reclaimable", and shows in the free space after.
+- A rule without `parts` runs when no path is given.
+
+**The denylist does not reach into a command.** No protected directory is ever handed to one as the match,
+but what a command deletes by itself disk-tools cannot know.
+
+A scheduled run has a short `PATH`: give the program as `path("~/.cargo/bin/cargo")` there.
 
 ### Thinning a build directory
 

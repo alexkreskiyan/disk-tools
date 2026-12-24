@@ -2,4 +2,5 @@
 
 # DT-7-command-rules
 
+- [Spec: DT-7](spec.md) — The specification of DT-7: Rules that run a command
 - [Rules that run a command](task.md) — 0.11.0: run in clean calls a program without a shell, with the match substituted; preview only prints it. A rule without parts empties a store such as Docker's.
