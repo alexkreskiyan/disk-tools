@@ -45,7 +45,13 @@ mod tests {
         assert!(matches!(first, Taken::Ours(Some(_))));
         assert!(matches!(take(Some(&state)), Taken::Theirs));
         drop(first);
-        assert!(matches!(take(Some(&state)), Taken::Ours(Some(_))));
+        // On Linux a process another test is starting has a copy of the file until it
+        // execs, and the lock lives as long as that: gone in a moment, not at once.
+        let since = std::time::Instant::now();
+        while !matches!(take(Some(&state)), Taken::Ours(Some(_))) {
+            assert!(since.elapsed().as_secs() < 5, "still held");
+            std::thread::yield_now();
+        }
         assert!(matches!(take(None), Taken::Ours(None)));
     }
 }
