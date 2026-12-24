@@ -526,7 +526,7 @@ dependencies = [
 
 [[package]]
 name = "disk-tools"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "clap",
  "clap_complete",
@@ -546,7 +546,7 @@ dependencies = [
 
 [[package]]
 name = "disk-tools-core"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "blake3",
  "globset",
