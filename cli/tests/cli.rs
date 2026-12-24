@@ -704,7 +704,13 @@ fn preview_json_is_one_document_on_stdout() {
 fn clean_json_reports_what_it_did() {
     let dir = cleanable_dir();
 
-    let output = run(&["clean", dir.path().to_str().expect("utf8"), "--json"]);
+    // `--purge`, or every run of the tests would leave a fixture in the Trash.
+    let output = run(&[
+        "clean",
+        dir.path().to_str().expect("utf8"),
+        "--json",
+        "--purge",
+    ]);
 
     assert!(output.status.success(), "{:?}", output.status);
     let value: serde_json::Value =

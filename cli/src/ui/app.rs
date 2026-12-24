@@ -1060,7 +1060,8 @@ mod tests {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while std::time::Instant::now() < deadline {
             app.absorb_sizes();
-            if app.entries().iter().all(|entry| !entry.measuring) {
+            // The hidden rows too: one may be measured after the last on screen.
+            if app.listed.iter().all(|entry| !entry.measuring) {
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));

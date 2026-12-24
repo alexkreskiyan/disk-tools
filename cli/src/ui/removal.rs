@@ -30,7 +30,9 @@
 //! *listed*, not *gone*; the removal itself is one call at the end that takes as
 //! long as it takes. Purging is per item, so there the count is the real one.
 
-use disk_tools_core::{CleanOptions, CleanOutcome, CleanPlan, ScanOptions, apply, plan, scan};
+#[cfg(not(test))]
+use disk_tools_core::apply;
+use disk_tools_core::{CleanOptions, CleanOutcome, CleanPlan, ScanOptions, plan, scan};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread;
@@ -251,6 +253,34 @@ impl Removal {
             | Removal::Nothing { path } => path,
         }
     }
+}
+
+/// `apply` for the tests of the browser, which press the keys and mean it: what
+/// would go to the trash is deleted from the fixture, and reported as trashed.
+///
+/// The real one asks Finder on macOS, so each run of the tests left its fixtures
+/// in the Trash of whoever ran them, with the sound that makes.
+#[cfg(test)]
+fn apply(plan: &CleanPlan, progress: impl FnMut(&disk_tools_core::Candidate)) -> CleanOutcome {
+    let mut plan = plan.clone();
+    let trashing: Vec<_> = plan.candidates.iter().map(|it| !it.purge).collect();
+    assert!(
+        trashing.iter().all(|it| *it == trashing[0]),
+        "a mixed plan needs a better stand-in"
+    );
+    for candidate in &mut plan.candidates {
+        candidate.purge = true;
+    }
+    let mut progress = progress;
+    let mut outcome = disk_tools_core::apply(&plan, |candidate| {
+        let mut seen = candidate.clone();
+        seen.purge = !trashing[0];
+        progress(&seen);
+    });
+    if trashing[0] {
+        std::mem::swap(&mut outcome.trashed, &mut outcome.purged);
+    }
+    outcome
 }
 
 /// One rule's share of a plan, for the modal.
