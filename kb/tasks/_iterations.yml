@@ -8,3 +8,6 @@ iterations:
   finished: true
 - number: 3
   name: 0.10.0
+  finished: true
+- number: 4
+  name: 0.11.0
