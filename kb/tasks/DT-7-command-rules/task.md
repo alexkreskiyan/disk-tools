@@ -9,6 +9,7 @@ priority: medium
 created: 2026-12-23
 size: full
 use_worktree: false
+iteration: "4"
 ---
 
 # Rules that run a command
