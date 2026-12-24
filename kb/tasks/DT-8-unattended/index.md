@@ -2,4 +2,5 @@
 
 # DT-8-unattended
 
+- [Spec: DT-8](spec.md) — The specification of DT-8: Run unattended
 - [Run unattended](task.md) — 0.11.0: a lock against two runs, one summary line for a log, exit codes, and a check of trash and Full Disk Access under launchd.

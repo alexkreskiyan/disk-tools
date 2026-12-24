@@ -9,6 +9,7 @@ mod completions;
 mod config;
 mod env;
 mod explain;
+mod lock;
 mod render;
 mod run;
 mod space;
@@ -18,7 +19,7 @@ mod version;
 use args::{Args, Cleanup, Environment, Intent, Mode, Report, validate_root};
 use clap::Parser;
 use disk_tools_core::{
-    Candidate, CleanOutcome, CleanPlan, DuplicateOptions, Duplicates, ScanOptions, ScanTree,
+    Candidate, CleanOutcome, CleanPlan, DuplicateOptions, Duplicates, Ended, ScanOptions, ScanTree,
     Searched, SkippedEntry, apply_running, duplicates, plan, plan_alone, plan_duplicates, scan,
 };
 use indicatif::ProgressBar;
@@ -243,6 +244,19 @@ fn run_clean(cleanup: Cleanup, verbose: bool) -> ExitCode {
         pools: Vec::new(),
     });
 
+    // From before anything is looked at: a plan made while another run removes is
+    // a plan of what will be gone.
+    let _held = match intent {
+        Intent::Preview => None,
+        Intent::Removing => match lock::take(env::state_dir().as_deref()) {
+            lock::Taken::Ours(held) => held,
+            lock::Taken::Theirs => {
+                eprintln!("disk-tools: another `clean` is running; nothing was removed");
+                return ExitCode::from(2);
+            }
+        },
+    };
+
     // What a rule without parts does belongs to a run over the rules' own roots.
     let alone = match (&cleanup.duplicates, roots_from_rules) {
         (None, true) => plan_alone(options),
@@ -279,7 +293,9 @@ fn run_clean(cleanup: Cleanup, verbose: bool) -> ExitCode {
             .iter()
             .map(|root| root.display().to_string())
             .collect();
-        eprintln!("disk-tools: examining {}", listed.join(", "));
+        if !report.quiet {
+            eprintln!("disk-tools: examining {}", listed.join(", "));
+        }
     } else {
         // A path the user **named** and that is not there is a typo, and an
         // empty report would hide it. A root that came from a rule is only a
@@ -350,6 +366,11 @@ fn run_clean(cleanup: Cleanup, verbose: bool) -> ExitCode {
     // slowest mode of the three despite being the cautious one. It also meant
     // subtracting two independently-measured numbers, which could disagree.
     let hidden = options.safe_only.then_some(planned.filtered_out);
+
+    if report.quiet {
+        let said = render::line::preview(&planned, skipped.len(), options.detect.now);
+        return emit(&said, unsaid(&skipped, verbose), verbose);
+    }
 
     match text(&planned, hidden, Intent::Preview, report, &trees, keeping) {
         Ok(shown) => emit(&shown, &skipped, verbose),
@@ -463,7 +484,8 @@ fn remove(
     verbose: bool,
 ) -> ExitCode {
     let report = cleanup.report;
-    if planned.candidates.is_empty() {
+    let now = cleanup.options.detect.now;
+    if planned.candidates.is_empty() && !report.quiet {
         // Nothing to remove, so this is the same "Nothing to clean." a preview
         // prints — and it goes through `render` so that `--json` gets a
         // document rather than a sentence.
@@ -491,6 +513,15 @@ fn remove(
         // Nothing happened, so what there is to report is the plan — the same
         // document `preview` would have produced. A consumer tells the two
         // apart by the exit code, which is the thing it has to read anyway.
+        if report.quiet {
+            let said = render::line::refused(confirm, now);
+            let code = emit(&said, unsaid(skipped, verbose), verbose);
+            return if code == ExitCode::SUCCESS {
+                ExitCode::from(2)
+            } else {
+                code
+            };
+        }
         let code = match render(planned, report, Intent::Preview, inside, keeping) {
             Ok(shown) => emit(&shown, skipped, verbose),
             Err(err) => return json_failed(err),
@@ -520,11 +551,13 @@ fn remove(
     // To stderr: this is context for the operation, not the report, and it stays
     // text even under `--json` — stdout is reserved for the one document, and a
     // second JSON value on the way to it would make the stream unparseable.
-    eprint!(
-        "{}",
-        human(planned, None, Intent::Removing, report, inside, keeping)
-    );
-    if confirm > 0 {
+    if !report.quiet {
+        eprint!(
+            "{}",
+            human(planned, None, Intent::Removing, report, inside, keeping)
+        );
+    }
+    if confirm > 0 && !report.quiet {
         // Reached only with `--yes`, or with `require-confirmation` turned off.
         // Saying the number out loud is what keeps either from being a blind yes.
         // The verb agrees with the count, as everywhere else in this report:
@@ -542,7 +575,7 @@ fn remove(
         .iter()
         .filter(|c| c.purge && c.removes())
         .count();
-    if destroying > 0 {
+    if destroying > 0 && !report.quiet {
         let (noun, verb) = if destroying == 1 {
             ("candidate", "is")
         } else {
@@ -573,7 +606,21 @@ fn remove(
     let volumes = before.now();
     spinner.finish_and_clear();
 
-    let shown = if report.json {
+    let shown = if report.quiet {
+        for failure in &outcome.failed {
+            let path = failure.path.display();
+            eprintln!("disk-tools: not removed: {path} — {}", failure.reason);
+        }
+        for ran in &outcome.ran {
+            let (how, why) = match &ran.ended {
+                Ended::Done => continue,
+                Ended::Skipped(why) => ("skipped", why),
+                Ended::Failed(why) => ("failed", why),
+            };
+            eprintln!("disk-tools: {how}: {}: {why}", ran.rule);
+        }
+        render::line::outcome(planned, &outcome, &volumes, skipped.len(), now)
+    } else if report.json {
         match render_outcome_json(&outcome, &volumes) {
             Ok(payload) => payload + "\n",
             Err(err) => return json_failed(err),
@@ -581,6 +628,11 @@ fn remove(
     } else {
         render_outcome(&outcome, shared_was_removed(planned, &outcome))
             + &space::report(&volumes, !outcome.trashed.paths.is_empty())
+    };
+    let skipped = if report.quiet {
+        unsaid(skipped, verbose)
+    } else {
+        skipped
     };
     let code = emit(&shown, skipped, verbose);
     if !outcome.is_complete() {
@@ -670,6 +722,12 @@ fn search_with_spinner(
 
     spinner.finish_and_clear();
     found
+}
+
+/// What `--quiet` still lists of the unreadable: all of it with `--verbose`, and
+/// otherwise nothing, since its line has the number.
+fn unsaid(skipped: &[SkippedEntry], verbose: bool) -> &[SkippedEntry] {
+    if verbose { skipped } else { &[] }
 }
 
 /// Report to stdout, skips to stderr.

@@ -312,6 +312,13 @@ pub struct CleanArgs {
     /// The whole plan, or the whole outcome — `-d` and `--sort` do not reach it.
     #[arg(long)]
     pub json: bool,
+
+    /// One line in place of the report, for the log of a scheduled run.
+    ///
+    /// When, what went, what did not, and the free space after. What failed is
+    /// still named on stderr.
+    #[arg(short, long, conflicts_with = "json")]
+    pub quiet: bool,
 }
 
 /// `--keep`, as clap spells it.
@@ -480,6 +487,9 @@ pub struct Report {
     /// They lay a report out for a person; a machine-readable output quietly
     /// shortened by one of them would say nothing about having been.
     pub json: bool,
+
+    /// One line, whatever the others say.
+    pub quiet: bool,
 }
 
 /// Everything `preview` and `clean` resolved to.
@@ -867,6 +877,7 @@ impl Args {
                     .sort
                     .unwrap_or(if clean.dup { Sort::Size } else { Sort::Name }),
                 json: clean.json,
+                quiet: clean.quiet,
             },
             sources: Sources {
                 min_size: min_size_source,

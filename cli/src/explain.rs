@@ -271,6 +271,9 @@ fn write_shown(cleanup: &Cleanup, verbose: bool, out: &mut String) {
             "  output         JSON, whole — no display flag shortens it (--json)"
         );
     }
+    if report.quiet {
+        let _ = writeln!(out, "  output         one line, for a log (--quiet)");
+    }
     if verbose {
         let _ = writeln!(out, "  skipped        every one listed (--verbose)");
     }

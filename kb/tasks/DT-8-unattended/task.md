@@ -4,12 +4,15 @@ id: DT-8
 title: Run unattended
 description: "0.11.0: a lock against two runs, one summary line for a log, exit codes, and a check of trash and Full Disk Access under launchd."
 type: feature
-status: backlog
+status: done
 priority: medium
 created: 2026-12-23
 size: full
 use_worktree: false
 iteration: "4"
+branches:
+  disk-tools:
+    - dt-8-unattended
 ---
 
 # Run unattended

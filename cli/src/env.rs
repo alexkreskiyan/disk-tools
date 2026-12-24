@@ -37,6 +37,18 @@ pub fn xdg_config_home() -> Option<PathBuf> {
     read("XDG_CONFIG_HOME")
 }
 
+/// Where what is this machine's and no configuration is kept: the lock.
+pub fn state_dir() -> Option<PathBuf> {
+    let own = |dir: PathBuf| dir.join("disk-tools");
+    if let Some(dir) = read("XDG_STATE_HOME") {
+        return Some(own(dir));
+    }
+    if cfg!(windows) {
+        return read("LOCALAPPDATA").map(own);
+    }
+    home().map(|home| own(home.join(".local/state")))
+}
+
 /// Where this tool's own versions are: the installers read the same variable.
 pub fn version_home() -> Option<Home> {
     Home::locate(read("DISK_TOOLS_ROOT"), &user_dirs())
