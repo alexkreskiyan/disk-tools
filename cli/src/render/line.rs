@@ -12,10 +12,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// What a preview would come to.
 pub fn preview(plan: &CleanPlan, unreadable: usize, now: SystemTime) -> String {
     let going = plan.candidates.iter().filter(|it| it.removes()).count();
-    let mut said = vec![format!(
-        "would remove {going}, {}",
-        format_size(plan.reclaimable)
-    )];
+    let (total, _) = super::clean::total(plan);
+    let mut said = vec![format!("would remove {going}, {total}")];
     let commands = plan.candidates.iter().flat_map(|it| it.commands()).count();
     count(&mut said, commands, "to run");
     left(&mut said, plan, unreadable);

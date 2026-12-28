@@ -355,6 +355,7 @@ fn write_rules(candidates: &[&Candidate], sort: Sort, out: &mut String) {
             Some(group) => {
                 group.count += 1;
                 group.allocated += candidate.allocated;
+                group.least = group.least.zip(candidate.least).map(|(a, b)| a + b);
             }
             None => groups.push(Group {
                 rule: &candidate.rule,
@@ -362,6 +363,7 @@ fn write_rules(candidates: &[&Candidate], sort: Sort, out: &mut String) {
                 purge: candidate.purge,
                 count: 1,
                 allocated: candidate.allocated,
+                least: candidate.least,
             }),
         }
     }
@@ -387,7 +389,7 @@ fn write_rules(candidates: &[&Candidate], sort: Sort, out: &mut String) {
     for group in groups {
         let _ = writeln!(
             out,
-            "{size:>8}  {rule:<rw$}  {count:>cw$} {noun:<10}  {tier}",
+            "{size:>8}  {rule:<rw$}  {count:>cw$} {noun:<10}  {tier}{least}",
             size = format_size(group.allocated),
             rule = group.rule,
             count = group.count,
@@ -399,6 +401,9 @@ fn write_rules(candidates: &[&Candidate], sort: Sort, out: &mut String) {
                 "candidates"
             },
             tier = fate(group.tier, group.purge),
+            least = floor(group.allocated, group.least)
+                .map(|least| format!("  (at least {least})"))
+                .unwrap_or_default(),
             rw = rule_width,
             cw = count_width,
         );
@@ -413,6 +418,7 @@ struct Group<'a> {
     purge: bool,
     count: usize,
     allocated: u64,
+    least: Option<u64>,
 }
 
 fn write_candidates(
@@ -456,7 +462,7 @@ fn write_candidates(
             rule = candidate.rule,
             tier = fate(candidate.tier, candidate.purge),
             path = candidate.path.display(),
-            shared = if candidate.shared { "  (shared)" } else { "" },
+            shared = marked(candidate),
             swept = candidate.inside().map(said).collect::<String>(),
             rw = rule_width,
             tw = tier_width,
@@ -559,6 +565,42 @@ fn descend<'a>(node: &'a ScanNode, path: &Path) -> Option<&'a ScanNode> {
     node.children.iter().find_map(|child| descend(child, path))
 }
 
+/// What goes at least, where that reads as another number than `most`. A build
+/// directory with one cloned file of a few kilobytes is no news.
+pub(crate) fn floor(most: u64, least: Option<u64>) -> Option<String> {
+    let least = format_size(least?);
+    (least != format_size(most)).then_some(least)
+}
+
+/// Is the size of this one soft enough to say so?
+pub(crate) fn soft(candidate: &Candidate) -> bool {
+    candidate.shared
+        && (candidate.least.is_none() || floor(candidate.allocated, candidate.least).is_some())
+}
+
+/// The mark after the path of a candidate whose content something else holds.
+pub(crate) fn marked(candidate: &Candidate) -> String {
+    match floor(candidate.allocated, candidate.least) {
+        _ if !soft(candidate) => String::new(),
+        Some(least) => format!("  (shared, at least {least})"),
+        None => "  (shared)".into(),
+    }
+}
+
+/// The total of a plan and how many candidates make it soft: `4.0G`, or `at most
+/// 4.0G`, and `at least 1.5G` with it where the volume can say.
+pub(crate) fn total(plan: &CleanPlan) -> (String, usize) {
+    let most = format_size(plan.reclaimable);
+    let shared = plan.candidates.iter().filter(|it| it.shared).count();
+    match (plan.least(), floor(plan.reclaimable, plan.least())) {
+        // Asked of the sum and not of each: what is too little to show in any of
+        // them may show in all.
+        (_, Some(least)) => (format!("at most {most}, at least {least}"), shared),
+        (None, None) if shared > 0 => (format!("at most {most}"), shared),
+        _ => (most, 0),
+    }
+}
+
 /// The total, labelled honestly.
 ///
 /// A `shared` candidate holds content reachable from outside it, so removing it
@@ -566,22 +608,18 @@ fn descend<'a>(node: &'a ScanNode, path: &Path) -> Option<&'a ScanNode> {
 /// wording says "may free less", never "will not be freed": the marker means the
 /// figure is soft, not that the bytes are unreachable.
 fn write_total(plan: &CleanPlan, out: &mut String) {
-    let shared = plan.candidates.iter().filter(|c| c.shared).count();
-    let total = format_size(plan.reclaimable);
-
-    if shared == 0 {
-        let _ = writeln!(out, "Reclaimable: {total}");
-        return;
-    }
-
-    let subject = if shared == 1 {
-        "1 candidate shares".to_owned()
-    } else {
-        format!("{shared} candidates share")
+    let (total, shared) = total(plan);
+    let subject = match shared {
+        0 => {
+            let _ = writeln!(out, "Reclaimable: {total}");
+            return;
+        }
+        1 => "1 candidate shares".to_owned(),
+        _ => format!("{shared} candidates share"),
     };
     let _ = writeln!(
         out,
-        "Reclaimable: at most {total} — {subject} content with something outside it, \
+        "Reclaimable: {total} — {subject} content with something outside it, \
          so removing them may free less."
     );
 }
@@ -679,6 +717,7 @@ mod tests {
             purge: tier == Tier::Purge,
             duplicate_of: None,
             allocated,
+            least: None,
             shared: false,
         }
     }
@@ -1025,6 +1064,54 @@ mod tests {
     }
 
     #[test]
+    fn what_goes_at_least_is_said_where_it_is_known() {
+        const G: u64 = 1024 * 1024 * 1024;
+        let mut vm = candidate("/vm/one", "vms", Tier::Trash, 40 * G);
+        vm.shared = true;
+        vm.least = Some(G);
+        let mut other = candidate("/vm/two", "vms", Tier::Trash, 2 * G);
+        other.least = Some(2 * G);
+        let mut both = plan(vec![vm, other]);
+
+        let report = rendered(&both, None, Intent::Preview, listed());
+        assert!(
+            report.contains("/vm/one  (shared, at least 1.0G)"),
+            "{report}"
+        );
+        assert!(
+            report.contains("Reclaimable: at most 42.0G, at least 3.0G — 1 candidate shares"),
+            "{report}"
+        );
+        let short = Report {
+            depth: 0,
+            ..listed()
+        };
+        let rules = rendered(&both, None, Intent::Preview, short);
+        assert!(rules.contains("trash  (at least 3.0G)"), "{rules}");
+
+        // One that cannot say leaves no sum to state.
+        both.candidates[1].least = None;
+        let report = rendered(&both, None, Intent::Preview, listed());
+        assert!(
+            report.contains("Reclaimable: at most 42.0G — 1"),
+            "{report}"
+        );
+    }
+
+    /// A few kilobytes of a big directory change no figure, so nothing is hedged.
+    #[test]
+    fn sharing_too_small_to_show_is_not_mentioned() {
+        const G: u64 = 1024 * 1024 * 1024;
+        let mut build = candidate("/p/target", "rust-target", Tier::Purge, 4 * G);
+        build.shared = true;
+        build.least = Some(4 * G - 4096);
+
+        let report = rendered(&plan(vec![build]), None, Intent::Preview, listed());
+        assert!(report.contains("Reclaimable: 4.0G\n"), "{report}");
+        assert!(!report.contains("shared"), "{report}");
+    }
+
+    #[test]
     fn an_unshared_plan_states_the_total_plainly() {
         let report = rendered(
             &plan(vec![candidate(
@@ -1358,6 +1445,7 @@ mod intent_tests {
                 purge: false,
                 duplicate_of: None,
                 allocated: 2048,
+                least: None,
                 shared: false,
             }],
             reclaimable: 2048,
@@ -1487,6 +1575,7 @@ mod min_size_tests {
                 purge: false,
                 duplicate_of: None,
                 allocated: 2_000_000,
+                least: None,
                 shared: false,
             }],
             reclaimable: 2_000_000,

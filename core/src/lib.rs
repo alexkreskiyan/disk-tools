@@ -13,13 +13,15 @@
 // between the two — so the crate denies `unsafe` and the functions that need it
 // opt out one at a time, never a whole module.
 //
-// The exemptions, all `#[cfg(windows)]`:
+// The exemptions, `#[cfg(windows)]`:
 //   size::allocated              GetCompressedFileSizeW  — per-file fallback
 //   windows_dir::read_facts      GetFileInformationByHandleEx
 //   windows_dir::collect_batch   walking that call's output buffer
 //   windows_dir::volume_serial   GetFileInformationByHandle
+// and `#[cfg(target_os = "macos")]`:
+//   clones::ask                  getattrlist — the private bytes of an APFS file
 //
-// Everywhere else, including all of Unix, `unsafe` still fails the build. Any
+// Everywhere else `unsafe` still fails the build. Any
 // further exemption deserves the same scrutiny these got — the buffer walk in
 // particular is the only one doing pointer arithmetic rather than a single call,
 // and is bounds-checked against the capacity we passed in rather than trusting
@@ -27,6 +29,7 @@
 #![deny(unsafe_code)]
 
 mod clean;
+mod clones;
 mod dedup;
 mod detect;
 #[cfg(feature = "duplicates")]

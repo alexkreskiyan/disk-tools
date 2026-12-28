@@ -332,6 +332,7 @@ mod tests {
             purge,
             duplicate_of: None::<Kept>,
             allocated,
+            least: None,
             shared: false,
         }
     }

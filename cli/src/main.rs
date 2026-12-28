@@ -767,7 +767,7 @@ fn emit(report: &str, skipped: &[SkippedEntry], verbose: bool) -> ExitCode {
 /// be driven directly, the way `already_gone` was for the same reason.
 fn shared_was_removed(planned: &CleanPlan, outcome: &CleanOutcome) -> bool {
     planned.candidates.iter().any(|candidate| {
-        candidate.shared
+        render::clean::soft(candidate)
             && outcome
                 .removed()
                 .chain(&outcome.swept.paths)
@@ -811,6 +811,7 @@ mod tests {
             purge: false,
             duplicate_of: None,
             allocated: 4096,
+            least: None,
             shared,
         }
     }

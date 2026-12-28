@@ -128,6 +128,7 @@ disc-tools/
 │       ├── options.rs  # ScanOptions
 │       ├── walk.rs     # read_dir + rayon par_iter recursion, skip collection
 │       ├── size.rs     # allocated (blocks*512 | GetCompressedFileSizeW) + apparent
+│       ├── clones.rs   # cfg(macos): what an APFS file holds alone (`getattrlist`)
 │       ├── dedup.rs    # hardlink attribution + the link groups it finds
 │       ├── duplicates.rs # cfg(feature="duplicates"): identical contents, staged
 │       ├── dup_rules.rs  # cfg(feature="duplicates"): pools, and who belongs to which
@@ -355,7 +356,11 @@ Invariants worth keeping in mind:
   nothing. Separate matchers rather than one `GlobSet`, because two required
   siblings are two questions and a set could only say *something* matched.
 - **`deny(unsafe_code)` is exempted per function, never per module** — four
-  `#[cfg(windows)]` functions, each listed in `core/src/lib.rs`.
+  `#[cfg(windows)]` functions and one for macOS, each listed in `core/src/lib.rs`.
+- **`Candidate.least` promises, `allocated` does not.** It counts private bytes alone. A clone id is no
+  promise: a clone written to gets another id and keeps the blocks it did not touch. `None` is "nobody
+  counts that here", and one `None` leaves the plan without a sum. Asked of candidates' files only,
+  never of a walk.
 - **`clean` refuses while a confirm-tier candidate remains,** unless `--safe` or
   `--yes`, and exits **2** — not 1, which already means "the removal partly
   failed". It reads the *plan*, not the arguments, which is why clap could never

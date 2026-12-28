@@ -658,6 +658,22 @@ Reclaimable: at most 4.0G — 1 candidate shares content with something outside
 it, so removing them may free less.
 ```
 
+On macOS an APFS clone is the same case: it reports its full size, and its blocks stay while another file
+holds them. There the volume counts what each file holds alone, so the report also says what goes for
+certain:
+
+```
+  129.0G  vms  10 candidates  confirm  (at least 1.5G)
+
+Reclaimable: at most 129.0G, at least 1.5G — 6 candidates share content with something outside it, so
+removing them may free less.
+```
+
+The truth is between the two. Clones that all go free their common blocks as well, but another clone,
+written to since, may still hold those, and macOS does not say whether one does. In `--json` it is
+`least` on each candidate. A candidate has none where nobody counts: on other systems, and on a volume
+that is not APFS.
+
 **On Windows the absence of that flag proves nothing.** Getting a link count
 there needs a file handle per file, which this tool will not spend, so sharing
 with anything outside the scanned tree is invisible. Sharing *within* the scan is
@@ -1373,7 +1389,7 @@ And the scanner's, unchanged from v0.1:
 
 | Limitation | Detail |
 |------------|--------|
-| **APFS copy-on-write clones are overcounted** | On macOS, a cloned file (`cp -c`, Finder duplicate, many build tools) shares its blocks with the original, but each copy reports its *full* allocated size. A tree of clones therefore sums well above what deleting it would actually reclaim. Detecting shared extents needs per-file `fcntl` probing and is out of scope for v0.1. |
+| **`scan` and the browser count APFS clones in full** | On macOS a cloned file (`cp -c`, Finder duplicate, many build tools) shares its blocks with the original, and each copy reports its *full* allocated size. `preview` and `clean` say what goes [at least](#reclaimable-is-an-upper-bound); a scan would need one more call per file for that. Clones on Linux (btrfs, XFS) are not seen at all. |
 | `--one-file-system` does nothing on Windows | Mount-boundary detection needs a device id per *candidate directory*; the walk has the volume serial of the directory it is listing, not of the subdirectory it is about to enter. The flag is accepted and silently has no effect off Unix. |
 | Long UNC paths may be skipped on Windows | Affects only the per-file fallback used when the directory listing does not cover an entry: there, only `C:\`-style drive paths get the `\\?\` prefix that lifts the `MAX_PATH` limit, so a longer `\\server\share\…` path can end up skipped. |
 | `scan` holds the whole tree in memory | An accepted trade-off: directory totals need it. Costs **≈ 630 bytes per entry** — 1.4 GB for a 2.2M-entry scan (measured, see [Benchmarks](#benchmarks)). The browser does **not** work this way; it lists one directory at a time and keeps only the totals it has computed, which is a path and a `u64` per directory visited. |
