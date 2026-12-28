@@ -2898,7 +2898,7 @@ clean-rules:
     parts:
       - root: "{0}"
         includes: ["cellar/", "cache/"]
-    clean: 'remove(paths_from("sh", "{0}/tidy.sh", in=path("~"), line="Would remove: {{}} ("))'
+    clean: 'remove(paths_from("sh", "{0}/tidy.sh", in=path("~"), line=["Would remove: {{}} (", "Broken: {{}}"]))'
 "#,
         tree.display()
     );
@@ -2933,6 +2933,14 @@ clean-rules:
     assert_eq!(code, Some(1), "{said}");
     assert!(said.contains("not known what may go"), "{said}");
     assert!(tree.join("cellar/old").exists());
+
+    // A link that leads nowhere has a line of its own, and may be all there is.
+    std::os::unix::fs::symlink("nowhere", tree.join("cellar/link")).expect("symlink");
+    let link = format!("echo 'Broken: {}/cellar/link'\n", tree.display());
+    std::fs::write(&tidy, link).expect("write");
+    let (code, _, said) = run(&["clean"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(std::fs::symlink_metadata(tree.join("cellar/link")).is_err());
 
     script("");
     let (code, _, said) = run(&["clean"]);

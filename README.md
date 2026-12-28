@@ -1082,15 +1082,18 @@ None of that is true of a `run`.
     tier: purge
     parts:
       - root: "/opt/homebrew"
-        includes: ["Cellar/"]
+        includes: ["*/"]
       - root: "~/Library/Caches"
         includes: ["Homebrew/"]
-    clean: 'remove(paths_from("brew", "cleanup", "-n", in=path("~"), line="Would remove: {} ("))'
+    clean: >-
+      remove(paths_from("brew", "cleanup", "-n", in=path("~"), line=["Would remove: {} (",
+      "Would remove (broken link): {}", "Would remove (empty directory): {}"]))
 ```
 
-It takes the arguments of `run`, and `line`: a line of the output with `{}` where the path is. Other
-lines are passed over. Without `line` each line is a path, as `cargo clean -n -v` prints. A `line` with
-`: ` in it needs the single quotes around the whole expression, or YAML reads a key. `.older(30d)` and
+It takes the arguments of `run`, and `line`: a line of the output with `{}` where the path is, or a list
+of such lines. Other lines are passed over, but an output with none that fits is taken for a changed tool:
+name every line the tool may print alone. Without `line` each line is a path, as `cargo clean -n -v` prints. A `line` with
+`: ` in it needs `>-`, as above, or single quotes around the whole expression, or YAML reads a key. `.older(30d)` and
 `.except(newest=3)` narrow the list as they do `entries`.
 
 - **`preview` starts the command**, as it could not know the plan otherwise. disk-tools cannot tell a dry
