@@ -1071,6 +1071,38 @@ but what a command deletes by itself disk-tools cannot know.
 
 A scheduled run has a short `PATH`: give the program as `path("~/.cargo/bin/cargo")` there.
 
+### Taking the list from a command: `paths_from`
+
+Some tools can say what they would remove. Then let the tool name the paths and disk-tools remove them:
+the plan has their sizes, the tier applies, the trash included, and the denylist holds for each path.
+None of that is true of a `run`.
+
+```yaml
+  - name: homebrew
+    tier: purge
+    parts:
+      - root: "/opt/homebrew"
+        includes: ["Cellar/"]
+      - root: "~/Library/Caches"
+        includes: ["Homebrew/"]
+    clean: 'remove(paths_from("brew", "cleanup", "-n", in=path("~"), line="Would remove: {} ("))'
+```
+
+It takes the arguments of `run`, and `line`: a line of the output with `{}` where the path is. Other
+lines are passed over. Without `line` each line is a path, as `cargo clean -n -v` prints. A `line` with
+`: ` in it needs the single quotes around the whole expression, or YAML reads a key. `.older(30d)` and
+`.except(newest=3)` narrow the list as they do `entries`.
+
+- **`preview` starts the command**, as it could not know the plan otherwise. disk-tools cannot tell a dry
+  run from a real one: **check that the command removes nothing by itself**, `-n` included. `--explain`
+  and the browser start nothing.
+- **Only what is in the match goes.** A path that is in no match stays, and the report names it. A directory that is
+  named goes whole.
+- What cannot be read as a list of full paths takes nothing from the match, and neither does a command
+  that fails; for `clean` that is exit code 1. When `if_ok` fails or the program is not installed, the
+  match is skipped.
+- The same command is asked once a run. Above, `in=path("~")` makes it the same for both parts.
+
 ### On a schedule
 
 ```bash

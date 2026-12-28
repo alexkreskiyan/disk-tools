@@ -15,14 +15,14 @@
 
 use crate::clones::private_size;
 use crate::detect::{DetectOptions, detect};
-use crate::expr::Step;
+use crate::expr::{Asking, Step};
 use crate::git;
 use crate::paths::{holds_root, is_within, normalize_lexically, under_root};
 use crate::rules::{Part, UserDirs};
 use crate::sweep::{self, Swept, SweptEntry};
 use crate::tree::{ScanNode, ScanTree};
 use rayon::prelude::*;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -213,6 +213,24 @@ pub enum ExcludeReason {
 
     /// Its path is not valid UTF-8, so no command can be given it.
     NotText,
+
+    /// The command that names what goes is not there, or its `if_ok` said no.
+    ListingSkipped(String),
+
+    /// That command failed, or what it said is no list of paths.
+    ListingFailed(String),
+
+    /// That command named these too, and they are not in the match. They stay;
+    /// what it named in the match goes.
+    NamedOutside(Vec<PathBuf>),
+}
+
+/// Why a command asked for a list gave none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unlisted {
+    /// It is not installed, or its `if_ok` said no. No failure of the run.
+    Skipped(String),
+    Failed(String),
 }
 
 /// Something a rule matched and the plan then refused.
@@ -314,6 +332,7 @@ impl CleanPlan {
             merged.unwatched.extend(plan.unwatched);
         }
 
+        merged.forget_named_elsewhere();
         merged
             .candidates
             .sort_by(|a, b| a.path.as_os_str().cmp(b.path.as_os_str()));
@@ -321,6 +340,33 @@ impl CleanPlan {
             .excluded
             .sort_by(|a, b| a.path.as_os_str().cmp(b.path.as_os_str()));
         merged
+    }
+}
+
+impl CleanPlan {
+    /// Two parts of a rule may share one list, each taking what is in its own
+    /// match. What one of them takes does not stay, whatever the other says.
+    fn forget_named_elsewhere(&mut self) {
+        let named = |it: &Excluded| matches!(it.reason, ExcludeReason::NamedOutside(_));
+        if !self.excluded.iter().any(named) {
+            return;
+        }
+        let mut going: HashSet<&Path> = HashSet::new();
+        for candidate in &self.candidates {
+            let whole = |action: &Action| matches!(action, Action::Whole);
+            if candidate.actions.is_empty() || candidate.actions.iter().any(whole) {
+                going.insert(&candidate.path);
+            }
+            let entries = candidate.inside().flat_map(|swept| &swept.entries);
+            going.extend(entries.map(|entry| entry.path.as_path()));
+        }
+        self.excluded.retain_mut(|it| {
+            let ExcludeReason::NamedOutside(paths) = &mut it.reason else {
+                return true;
+            };
+            paths.retain(|path| !path.ancestors().any(|above| going.contains(above)));
+            !paths.is_empty()
+        });
     }
 }
 
@@ -385,7 +431,22 @@ pub struct CleanOptions {
 /// Steps 2 and 3 come before 5 because they are the tool *refusing*, which the
 /// user needs told; step 5 is the user's own narrowing, which they already know
 /// about.
+///
+/// Starts nothing, so a rule with `paths_from` takes nothing here: that is
+/// [`plan_asking`].
 pub fn plan(tree: &ScanTree, options: &CleanOptions) -> CleanPlan {
+    plan_asking(tree, options, &mut |_| {
+        Err(Unlisted::Skipped("no command is started here".into()))
+    })
+}
+
+/// [`plan`], with `ask` to start the commands of `paths_from` and return what
+/// they print. They are dry runs by the word of whoever wrote the rule.
+pub fn plan_asking(
+    tree: &ScanTree,
+    options: &CleanOptions,
+    ask: &mut dyn FnMut(&Command) -> Result<String, Unlisted>,
+) -> CleanPlan {
     let denied = denylist(&options.user_dirs);
     let groups = link_groups_by_path(tree);
     let nodes = nodes_by_path(tree);
@@ -450,7 +511,7 @@ pub fn plan(tree: &ScanTree, options: &CleanOptions) -> CleanPlan {
                 now: options.detect.now,
                 denied: &denied,
             };
-            let worked = match acting.work_out(&steps, &detection.path) {
+            let worked = match acting.work_out(&steps, &detection.path, ask) {
                 Ok(worked) => worked,
                 Err(reason) => {
                     excluded.push(Excluded {
@@ -461,7 +522,7 @@ pub fn plan(tree: &ScanTree, options: &CleanOptions) -> CleanPlan {
                 }
             };
             unwatched.extend(worked.unwatched);
-            excluded.extend(worked.protected);
+            excluded.extend(worked.refused);
             // Nothing in it is to go, which is an answer and not a refusal.
             if worked.actions.is_empty() {
                 continue;
@@ -600,13 +661,18 @@ struct Worked<'a> {
     allocated: u64,
     /// Every node some action removes.
     going: Vec<&'a ScanNode>,
-    /// What the match holds that is protected, and was named all the same.
-    protected: Vec<Excluded>,
+    /// What was named and stays: the protected, and the paths outside the match.
+    refused: Vec<Excluded>,
     unwatched: Vec<PathBuf>,
 }
 
 impl<'a> Acting<'a> {
-    fn work_out(&self, steps: &[Step], path: &Path) -> Result<Worked<'a>, ExcludeReason> {
+    fn work_out(
+        &self,
+        steps: &[Step],
+        path: &Path,
+        ask: Asking<'_>,
+    ) -> Result<Worked<'a>, ExcludeReason> {
         let mut worked = Worked::default();
         let Some(node) = self.node else {
             return Ok(worked);
@@ -623,7 +689,16 @@ impl<'a> Acting<'a> {
                     worked.allocated = node.allocated;
                     worked.going = vec![node];
                 }
-                Step::Entries(entries) => inside.extend(entries.of(node, self.now)),
+                Step::Entries(entries) => {
+                    let listed = entries.of(node, self.now, &mut *ask)?;
+                    inside.extend(listed.nodes);
+                    if !listed.outside.is_empty() {
+                        worked.refused.push(Excluded {
+                            path: path.to_path_buf(),
+                            reason: ExcludeReason::NamedOutside(listed.outside),
+                        });
+                    }
+                }
                 Step::Cargo(sweep) => {
                     let found = sweep::find(node, sweep, self.now, &sweep::accessed);
                     worked.unwatched.extend(found.unwatched);
@@ -666,7 +741,7 @@ impl<'a> Acting<'a> {
         going.retain(|node| {
             let protected = is_denied_whole(&node.path, self.denied);
             if protected {
-                worked.protected.push(Excluded {
+                worked.refused.push(Excluded {
                     path: node.path.clone(),
                     reason: ExcludeReason::Denylisted,
                 });

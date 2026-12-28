@@ -11,11 +11,13 @@
 
 mod check;
 mod clean;
+mod listing;
 mod parse;
 mod run;
 
 pub use clean::Clean;
 pub(crate) use clean::{Step, sweep_text};
+pub(crate) use listing::Asking;
 pub use parse::ExprError;
 
 use crate::git::{self, RepoState};

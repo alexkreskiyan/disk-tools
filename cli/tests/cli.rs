@@ -2862,6 +2862,85 @@ fn a_command_runs_under_clean_and_never_under_preview() {
     assert_eq!((code, once().as_str()), (Some(0), "once\n"));
 }
 
+/// The list of one command, shared by two parts: each takes what is in its own
+/// match, and nothing else on the list is touched.
+#[cfg(unix)]
+#[test]
+fn what_a_command_names_is_shown_with_its_size_and_removed() {
+    let home = isolated();
+    let tree = std::fs::canonicalize(home.path())
+        .expect("canonical")
+        .join("tree");
+    let write = |file: &str| {
+        let file = tree.join(file);
+        std::fs::create_dir_all(file.parent().expect("a parent")).expect("mkdir");
+        std::fs::write(&file, vec![1; 64 * 1024]).expect("write");
+    };
+    for file in ["cellar/old/bin", "cellar/new/bin", "cache/old.zip", "mine"] {
+        write(file);
+    }
+    let tidy = tree.join("tidy.sh");
+    let script = |last: &str| {
+        let text = format!(
+            "echo asked >> {0}/asked\nfor it in cellar/old cache/old.zip mine; do\n\
+             echo \"Would remove: {0}/$it (64KB)\"; done\necho done\n{last}\n",
+            tree.display()
+        );
+        std::fs::write(&tidy, text).expect("write");
+    };
+    script("");
+    let config = home.path().join("list.yml");
+    let text = format!(
+        r#"
+clean-rules:
+  - name: listed
+    tier: purge
+    parts:
+      - root: "{0}"
+        includes: ["cellar/", "cache/"]
+    clean: 'remove(paths_from("sh", "{0}/tidy.sh", in=path("~"), line="Would remove: {{}} ("))'
+"#,
+        tree.display()
+    );
+    std::fs::write(&config, text).expect("write");
+    let run = |args: &[&str]| {
+        let args = [args, &["--config", config.to_str().expect("utf-8")]].concat();
+        let output = spawn(&args, home.path()).output().expect("run");
+        let stdout = String::from_utf8(output.stdout).expect("utf-8");
+        let stderr = String::from_utf8(output.stderr).expect("utf-8");
+        (output.status.code(), stdout, stderr)
+    };
+    let asked = || std::fs::read_to_string(tree.join("asked")).unwrap_or_default();
+
+    let (_, explained, _) = run(&["clean", "--explain"]);
+    assert!(explained.contains("paths_from(\"sh\""), "{explained}");
+    assert_eq!(asked(), "", "--explain starts nothing");
+
+    let (code, shown, said) = run(&["preview", "-d", "2"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(shown.contains("(1 entry in it)"), "{shown}");
+    assert!(shown.contains("Reclaimable: 128.0K"), "{shown}");
+    assert!(
+        shown.contains("/tree/mine, not in it: left alone") && !shown.contains("more, not"),
+        "what the other part takes is not said to stay: {shown}"
+    );
+    assert_eq!(asked(), "asked\n", "one command, asked once for both");
+    assert!(tree.join("cellar/old").exists());
+
+    // A failure takes nothing, and is the run's.
+    script("exit 3");
+    let (code, _, said) = run(&["clean", "--quiet"]);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("not known what may go"), "{said}");
+    assert!(tree.join("cellar/old").exists());
+
+    script("");
+    let (code, _, said) = run(&["clean"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(!tree.join("cellar/old").exists() && !tree.join("cache/old.zip").exists());
+    assert!(tree.join("cellar/new/bin").exists() && tree.join("mine").exists());
+}
+
 #[cfg(unix)]
 #[test]
 fn a_command_waits_for_a_yes_and_its_failure_is_the_runs() {

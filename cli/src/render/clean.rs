@@ -642,8 +642,8 @@ fn write_excluded(excluded: &[Excluded], out: &mut String) {
     }
 }
 
-fn excuse(reason: &ExcludeReason) -> &'static str {
-    match reason {
+pub(crate) fn excuse(reason: &ExcludeReason) -> String {
+    let said = match reason {
         ExcludeReason::Denylisted => "protected; no flag removes this",
         // Names the rule key, not a flag: `--allow-dirty` was removed in v0.5
         // because the guard belongs to the rule that wants it. A message
@@ -653,7 +653,19 @@ fn excuse(reason: &ExcludeReason) -> &'static str {
         }
         ExcludeReason::NotText => "its path is not valid UTF-8, so no command can be given it",
         ExcludeReason::InUse => "Cargo is building in it; run again when it is done",
-    }
+        ExcludeReason::ListingSkipped(why) => return format!("skipped: {why}"),
+        ExcludeReason::ListingFailed(why) => return format!("not known what may go: {why}"),
+        ExcludeReason::NamedOutside(paths) => {
+            let more = match paths.len() {
+                0 | 1 => String::new(),
+                all => format!(" and {} more", all - 1),
+            };
+            let first = paths.first().map(|path| path.display().to_string());
+            let first = first.unwrap_or_default();
+            return format!("its command also named {first}{more}, not in it: left alone");
+        }
+    };
+    said.into()
 }
 
 /// What will happen to this one, in a word.

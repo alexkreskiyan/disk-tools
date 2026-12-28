@@ -54,8 +54,8 @@ mod windows_dir;
 #[cfg(feature = "duplicates")]
 pub use clean::plan_duplicates;
 pub use clean::{
-    Action, Candidate, CleanOptions, CleanPlan, Command, ExcludeReason, Excluded, Kept, plan,
-    plan_alone,
+    Action, Candidate, CleanOptions, CleanPlan, Command, ExcludeReason, Excluded, Kept, Unlisted,
+    plan, plan_alone, plan_asking,
 };
 pub use detect::{DetectOptions, Detection, detect};
 #[cfg(feature = "duplicates")]
