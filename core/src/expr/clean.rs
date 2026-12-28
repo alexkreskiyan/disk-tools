@@ -4,8 +4,10 @@
 //! that is what `preview` prints and `clean` carries out.
 
 use super::check::{self, Subject};
+use super::listing::{Asking, Listed, Listing};
 use super::parse::{self, ExprError};
 use super::run::Run;
+use crate::clean::ExcludeReason;
 use crate::detect::untouched;
 use crate::rules::UserDirs;
 use crate::sweep::Sweep;
@@ -28,7 +30,7 @@ pub struct Clean {
 pub(crate) enum Step {
     /// `remove(dir)`: what a rule without `clean` does.
     Whole,
-    /// `remove(entries(…))`.
+    /// `remove(entries(…))` or `remove(paths_from(…))`.
     Entries(Selection),
     /// `cargo.unused(…)`.
     Cargo(Sweep),
@@ -73,8 +75,13 @@ impl Clean {
     /// Put this user's directories in, or say which of them is not known.
     pub(crate) fn settle(&mut self, dirs: &UserDirs, matches: bool) -> Result<(), String> {
         for step in &mut self.steps {
-            if let Step::Run(run) = step {
-                run.settle(dirs, matches)?;
+            match step {
+                Step::Run(run) => run.settle(dirs, matches)?,
+                Step::Entries(Selection {
+                    from: Source::Listed(listing),
+                    ..
+                }) => listing.run.settle(dirs, matches)?,
+                _ => {}
             }
         }
         Ok(())
@@ -116,11 +123,17 @@ pub(crate) fn sweep_text(sweep: &Sweep) -> String {
     format!("cargo.unused({})", args.join(", "))
 }
 
-/// `entries("…")` and what narrows it.
+/// `entries("…")` or `paths_from(…)`, and what narrows it.
 #[derive(Clone)]
 pub(crate) struct Selection {
-    pub wanted: Inside,
+    pub from: Source,
     pub narrowed: Vec<Narrowed>,
+}
+
+#[derive(Clone)]
+pub(crate) enum Source {
+    Fitting(Inside),
+    Listed(Listing),
 }
 
 /// In the order written: `.older(30d).except(newest=3)` keeps three of the old
@@ -149,9 +162,24 @@ impl Inside {
 impl Selection {
     /// What it takes from `top`. No entry is in another: one that matches is
     /// taken whole, and nobody looks further into it.
-    pub fn of<'a>(&self, top: &'a ScanNode, now: SystemTime) -> Vec<&'a ScanNode> {
-        let mut found = Vec::new();
-        self.collect(&top.children, &top.path, &mut found);
+    pub fn of<'a>(
+        &self,
+        top: &'a ScanNode,
+        now: SystemTime,
+        ask: Asking<'_>,
+    ) -> Result<Listed<'a>, ExcludeReason> {
+        let mut listed = match &self.from {
+            Source::Listed(listing) => listing.of(top, ask)?,
+            Source::Fitting(wanted) => {
+                let mut nodes = Vec::new();
+                collect(wanted, &top.children, &top.path, &mut nodes);
+                Listed {
+                    nodes,
+                    outside: Vec::new(),
+                }
+            }
+        };
+        let mut found = listed.nodes;
         for narrowed in &self.narrowed {
             match *narrowed {
                 Narrowed::Older(age) => {
@@ -180,17 +208,18 @@ impl Selection {
                 }
             }
         }
-        found
+        listed.nodes = found;
+        Ok(listed)
     }
+}
 
-    fn collect<'a>(&self, nodes: &'a [ScanNode], top: &Path, found: &mut Vec<&'a ScanNode>) {
-        for node in nodes {
-            let inside = node.path.strip_prefix(top);
-            if inside.is_ok_and(|inside| self.wanted.accepts(inside, node.is_dir)) {
-                found.push(node);
-            } else {
-                self.collect(&node.children, top, found);
-            }
+fn collect<'a>(wanted: &Inside, nodes: &'a [ScanNode], top: &Path, found: &mut Vec<&'a ScanNode>) {
+    for node in nodes {
+        let inside = node.path.strip_prefix(top);
+        if inside.is_ok_and(|inside| wanted.accepts(inside, node.is_dir)) {
+            found.push(node);
+        } else {
+            collect(wanted, &node.children, top, found);
         }
     }
 }
@@ -278,8 +307,10 @@ mod tests {
             panic!("{text} is no `remove(entries(…))`");
         };
         let top = versions();
-        let mut names: Vec<_> = entries
-            .of(&top, now())
+        let nobody = &mut |_: &_| panic!("no command is named");
+        let listed = entries.of(&top, now(), nobody).expect("entries");
+        let mut names: Vec<_> = listed
+            .nodes
             .iter()
             .map(|node| {
                 let inside = node.path.strip_prefix("/ide").expect("inside");
@@ -328,15 +359,16 @@ mod tests {
     fn what_fits_is_kept_newest_first() {
         let sized = |limit: u64| {
             let selection = Selection {
-                wanted: Inside {
+                from: Source::Fitting(Inside {
                     glob: Arc::new(crate::rules::glob("v*").expect("glob").compile_matcher()),
                     dir_only: true,
-                },
+                }),
                 narrowed: vec![Narrowed::ExceptUnder(limit)],
             };
             let top = versions();
-            let found = selection.of(&top, now());
-            let names = found.iter().map(|node| node.path.file_name());
+            let nobody = &mut |_: &_| panic!("no command is named");
+            let found = selection.of(&top, now(), nobody).expect("entries");
+            let names = found.nodes.iter().map(|node| node.path.file_name());
             names
                 .map(|name| name.expect("a name").to_string_lossy().into_owned())
                 .collect::<Vec<_>>()

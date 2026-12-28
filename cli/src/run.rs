@@ -1,12 +1,14 @@
 //! Starting the commands a rule's `clean` names.
 //!
-//! The core decides what would be run and starts nothing. Only `clean` comes
-//! here; `preview` prints the same commands and stops.
+//! The core decides what would be run and starts nothing. A `run` is started by
+//! `clean` alone; `preview` prints the same command and stops. The dry run of a
+//! `paths_from` is started by both, or the plan would not know what goes.
 
-use disk_tools_core::{Command, Ended};
+use disk_tools_core::{Command, Ended, Unlisted};
 use std::collections::HashMap;
-use std::io;
-use std::process::{ExitStatus, Stdio};
+use std::io::{self, Read};
+use std::process::{Child, ExitStatus, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 /// How long `if_ok` may think. It asks whether something is there at all.
@@ -20,34 +22,108 @@ pub struct Runner {
 
 impl Runner {
     pub fn run(&mut self, command: &Command) -> Ended {
-        if !command.if_ok.is_empty() {
-            let asked = self.asked.entry(command.if_ok.clone());
-            if let Err(why) = asked.or_insert_with(|| ask(command)) {
-                return Ended::Skipped(why.clone());
-            }
+        if let Err(why) = self.may(command) {
+            return Ended::Skipped(why);
         }
 
         eprintln!("disk-tools: running {}", shown(command));
-        let mut starting = std::process::Command::new(&command.program);
-        starting
-            .args(&command.args)
-            .current_dir(&command.dir)
-            .envs(&command.env)
-            .stdin(Stdio::null())
-            // stdout is for the report, which may be JSON.
-            .stdout(io::stderr());
+        let mut starting = prepared(command);
+        // stdout is for the report, which may be JSON.
+        starting.stdout(io::stderr());
         let limit = command.timeout_secs.map(Duration::from_secs);
         match finish(&mut starting, limit) {
             Ok(Some(status)) if status.success() => Ended::Done,
             Ok(Some(status)) => Ended::Failed(status.to_string()),
             Ok(None) => Ended::Failed("stopped, having run out of `timeout`".into()),
-            // Of the program: with a folder that is not there the system gives the
-            // same answer.
-            Err(err) if err.kind() == io::ErrorKind::NotFound && command.dir.is_dir() => {
-                Ended::Skipped(format!("`{}` is not installed", command.program))
-            }
-            Err(err) => Ended::Failed(format!("{}: {err}", command.dir.display())),
+            Err(err) => match unstarted(command, &err) {
+                Unlisted::Skipped(why) => Ended::Skipped(why),
+                Unlisted::Failed(why) => Ended::Failed(why),
+            },
         }
+    }
+
+    /// Does its `if_ok` let it start?
+    fn may(&mut self, command: &Command) -> Result<(), String> {
+        if command.if_ok.is_empty() {
+            return Ok(());
+        }
+        let asked = self.asked.entry(command.if_ok.clone());
+        asked.or_insert_with(|| ask(command)).clone()
+    }
+}
+
+/// Runs the commands of `paths_from`, each once however many matches ask the
+/// same: two parts of a rule may each take their share of one list.
+#[derive(Default)]
+pub struct Lister {
+    runner: Runner,
+    said: Vec<(Command, Result<String, Unlisted>)>,
+}
+
+impl Lister {
+    pub fn ask(&mut self, command: &Command) -> Result<String, Unlisted> {
+        if let Some((_, said)) = self.said.iter().find(|(asked, _)| asked == command) {
+            return said.clone();
+        }
+        let said = match self.runner.may(command) {
+            Ok(()) => listed(command),
+            Err(why) => Err(Unlisted::Skipped(why)),
+        };
+        self.said.push((command.clone(), said.clone()));
+        said
+    }
+}
+
+/// What it prints to stdout, once it has succeeded.
+fn listed(command: &Command) -> Result<String, Unlisted> {
+    let shown = shown(command);
+    eprintln!("disk-tools: asking {shown}");
+    let failed = |why: String| Unlisted::Failed(format!("`{shown}`: {why}"));
+    let mut child = prepared(command)
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|err| unstarted(command, &err))?;
+    // Read aside, or a full pipe would stop it and nobody could stop the wait.
+    let (send, receive) = mpsc::channel();
+    if let Some(mut stdout) = child.stdout.take() {
+        std::thread::spawn(move || {
+            let mut said = Vec::new();
+            let read = stdout.read_to_end(&mut said).map(|_| said);
+            let _ = send.send(read);
+        });
+    }
+    match wait(child, command.timeout_secs.map(Duration::from_secs)) {
+        Ok(Some(status)) if status.success() => {}
+        Ok(Some(status)) => return Err(failed(status.to_string())),
+        Ok(None) => return Err(failed("stopped, having run out of `timeout`".into())),
+        Err(err) => return Err(failed(err.to_string())),
+    }
+    // Something it left running may still hold the other end.
+    let said = receive
+        .recv_timeout(ASKING)
+        .map_err(|_| failed("ended without closing its output".into()))?
+        .map_err(|err| failed(err.to_string()))?;
+    String::from_utf8(said).map_err(|_| failed("what it says is not UTF-8".into()))
+}
+
+fn prepared(command: &Command) -> std::process::Command {
+    let mut starting = std::process::Command::new(&command.program);
+    starting
+        .args(&command.args)
+        .current_dir(&command.dir)
+        .envs(&command.env)
+        .stdin(Stdio::null());
+    starting
+}
+
+/// Why it did not start.
+fn unstarted(command: &Command, err: &io::Error) -> Unlisted {
+    // Of the program: with a folder that is not there the system gives the same
+    // answer.
+    if err.kind() == io::ErrorKind::NotFound && command.dir.is_dir() {
+        Unlisted::Skipped(format!("`{}` is not installed", command.program))
+    } else {
+        Unlisted::Failed(format!("{}: {err}", command.dir.display()))
     }
 }
 
@@ -76,7 +152,10 @@ fn finish(
     command: &mut std::process::Command,
     limit: Option<Duration>,
 ) -> io::Result<Option<ExitStatus>> {
-    let mut child = command.spawn()?;
+    wait(command.spawn()?, limit)
+}
+
+fn wait(mut child: Child, limit: Option<Duration>) -> io::Result<Option<ExitStatus>> {
     let Some(limit) = limit else {
         return child.wait().map(Some);
     };

@@ -82,7 +82,7 @@ impl Run {
                 ("if_ok", _) => return refuse("`if_ok` is a command: `[\"docker\", \"info\"]`"),
                 _ => {
                     return refuse(&format!(
-                        "`run` has no `{name}`; it has `in`, `env`, `timeout`, `if_ok`"
+                        "a command has no `{name}`; it has `in`, `env`, `timeout`, `if_ok`"
                     ));
                 }
             }

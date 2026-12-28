@@ -4,7 +4,8 @@
 //! neither the grammar nor the checker changes. Checking and compiling are one
 //! step, because a value that has its closure has its type.
 
-use super::clean::{Inside, Narrowed, Selection, Step};
+use super::clean::{Inside, Narrowed, Selection, Source, Step};
+use super::listing::Listing;
 use super::parse::{Arg, ExprError, Kind, Node, Op};
 use super::run::Run;
 use super::{
@@ -178,7 +179,7 @@ struct Row {
 impl Row {
     fn acts(&self) -> bool {
         matches!(self.on, On::Cargo | On::Entries)
-            || ["remove", "entries", "run"].contains(&self.name)
+            || ["remove", "entries", "paths_from", "run"].contains(&self.name)
     }
 
     fn usage(&self) -> &'static str {
@@ -186,6 +187,7 @@ impl Row {
             "remove" => "`remove(dir)` or `remove(entries(\"…\"))`",
             "run" => "`run(\"program\", \"argument\", …)`",
             "entries" => "`entries(\"…\")`",
+            "paths_from" => "`paths_from(\"program\", \"argument\", …)`",
             "older" => "`.older(30d)`",
             "except" => "`.except(newest=3)` or `.except(under=5G)`",
             _ => "`cargo.unused(3d)`, `cargo.unused(under=10G)` or both",
@@ -268,7 +270,17 @@ const ROWS: &[Row] = &[
         name: "entries",
         gives: Gives::Glob(|pattern, _| {
             Ok(Value::Entries(Selection {
-                wanted: inside(pattern)?,
+                from: Source::Fitting(inside(pattern)?),
+                narrowed: Vec::new(),
+            }))
+        }),
+    },
+    Row {
+        on: On::Nothing,
+        name: "paths_from",
+        gives: Gives::Call(|_, args| {
+            Ok(Value::Entries(Selection {
+                from: Source::Listed(Listing::new(args)?),
                 narrowed: Vec::new(),
             }))
         }),
@@ -482,10 +494,14 @@ fn value(node: &Node, scope: Scope) -> Result<Value, ExprError> {
             let Some(row) = find(On::Nothing, name) else {
                 return refuse(unknown(name, scope));
             };
-            if ["contains", "entries"].contains(&name.as_str()) && scope.subject == Subject::File {
+            if ["contains", "entries", "paths_from"].contains(&name.as_str())
+                && scope.subject == Subject::File
+            {
                 return refuse("the part matches files, and nothing is in a file".into());
             }
-            if ["remove", "entries"].contains(&name.as_str()) && scope.subject == Subject::Nothing {
+            if ["remove", "entries", "paths_from"].contains(&name.as_str())
+                && scope.subject == Subject::Nothing
+            {
                 return refuse("the rule has no `parts`, so there is nothing to remove".into());
             }
             called(row, None, Some(args), node, scope)?

@@ -4,7 +4,7 @@ id: DT-17
 title: Take the list of what to remove from a command
 description: remove(paths_from(...)) runs a tool's own dry run, such as cargo clean -n -v, and disk-tools removes the paths it named, so preview knows the size and the denylist holds.
 type: feature
-status: backlog
+status: done
 priority: medium
 created: 2026-12-28
 repos:
@@ -12,6 +12,9 @@ repos:
 size: full
 use_worktree: false
 iteration: "5"
+branches:
+  disk-tools:
+    - dt-17-paths-from
 ---
 
 # Take the list of what to remove from a command

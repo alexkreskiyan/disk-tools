@@ -139,7 +139,7 @@ disc-tools/
 │       ├── rules.rs    # Part / Rule / Rules — one GlobSet over every part; list order is precedence
 │       ├── detect.rs   # the one pass that applies them
 │       ├── expr/       # `when`: parse.rs (the whole grammar), check.rs (ROWS: what may be
-│       │               #   asked), clean.rs (`clean`: steps, entries), run.rs (`run`), mod.rs (three-valued tests, Outside)
+│       │               #   asked), clean.rs (`clean`: steps, entries), run.rs (`run`), listing.rs (`paths_from`), mod.rs (three-valued tests, Outside)
 │       ├── git.rs      # is there uncommitted work here?
 │       ├── clean.rs    # denylist, tiers, totals → CleanPlan (both sources). Writes nothing
 │       ├── measure.rs  # one subtree's bytes and its claim; reports each directory as it finishes
@@ -344,6 +344,9 @@ Invariants worth keeping in mind:
   is in another, and each is held to the denylist by itself.
 - **The core starts no command.** `Action::Run` is data; `apply_running` hands it to the caller's runner,
   which is `cli/src/run.rs` and reached by `clean` alone. `apply` reports a command as failed.
+- **A `paths_from` command is started by `preview` too**, by `plan_asking`'s caller; plain `plan` starts
+  nothing. What it names is looked up among the scanned nodes of the match, so nothing outside can go. An
+  answer that is no list of full paths takes nothing: it is a changed tool.
 - **No test reaches the real Trash** unless it is `#[ignore]`d: the browser's have a stand-in for `apply`
   (`ui/removal.rs`), a CLI test that removes says `--purge` or `tier: purge`.
 - **The browser takes only whole matches** (`Rules::taking_whole`). A part that leaves its match standing

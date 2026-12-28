@@ -156,6 +156,11 @@ duplicates:
 # `run` starts a program, without a shell, and never under `preview`. A rule of
 # `clean` alone, without `parts`, runs once.
 #
+#   clean: remove(paths_from("cargo", "clean", "-n", "-v", in=dir.parent))
+#
+# `paths_from` takes the list of what goes from a command's own dry run, and
+# starts it under `preview` too.
+#
 # No pattern may leave its root: `..` is refused wherever it appears.
 #
 # Two parts are how a rule says "either of these", which one part cannot:

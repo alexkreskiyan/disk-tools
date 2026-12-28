@@ -19,8 +19,9 @@ mod version;
 use args::{Args, Cleanup, Environment, Intent, Mode, Report, validate_root};
 use clap::Parser;
 use disk_tools_core::{
-    Candidate, CleanOutcome, CleanPlan, DuplicateOptions, Duplicates, Ended, ScanOptions, ScanTree,
-    Searched, SkippedEntry, apply_running, duplicates, plan, plan_alone, plan_duplicates, scan,
+    Candidate, CleanOutcome, CleanPlan, DuplicateOptions, Duplicates, Ended, ExcludeReason,
+    Excluded, ScanOptions, ScanTree, Searched, SkippedEntry, apply_running, duplicates, plan_alone,
+    plan_asking, plan_duplicates, scan,
 };
 use indicatif::ProgressBar;
 use render::clean::{render_clean, render_outcome};
@@ -318,6 +319,7 @@ fn run_clean(cleanup: Cleanup, verbose: bool) -> ExitCode {
     // root's through the removal to satisfy a display flag nobody passed would
     // be exactly the cost the lazy browser was built to avoid. Below `-d 2` the
     // trees are dropped as they are planned, as before.
+    let mut lister = run::Lister::default();
     let unfolding = report.depth >= 2;
     let mut trees = Vec::new();
     for root in roots {
@@ -344,7 +346,7 @@ fn run_clean(cleanup: Cleanup, verbose: bool) -> ExitCode {
                 }
                 plan_duplicates(&tree, &found, options)
             }
-            None => plan(&tree, options),
+            None => plan_asking(&tree, options, &mut |command| lister.ask(command)),
         });
         skipped.extend(std::mem::take(&mut tree.skipped));
         if unfolding {
@@ -355,9 +357,27 @@ fn run_clean(cleanup: Cleanup, verbose: bool) -> ExitCode {
     plans.push(alone);
     let planned = CleanPlan::merge(plans);
 
+    if report.quiet {
+        // Its line has only the number of what was not touched.
+        for entry in &planned.excluded {
+            if let ExcludeReason::ListingSkipped(_) | ExcludeReason::ListingFailed(_) = entry.reason
+            {
+                let why = render::clean::excuse(&entry.reason);
+                eprintln!("disk-tools: {}: {why}", entry.path.display());
+            }
+        }
+    }
+
     if intent == Intent::Removing {
         disk_tools_core::watch(&planned, options.detect.now);
-        return remove(&planned, &cleanup, &trees, &skipped, keeping, verbose);
+        let code = remove(&planned, &cleanup, &trees, &skipped, keeping, verbose);
+        let failed = |it: &Excluded| matches!(it.reason, ExcludeReason::ListingFailed(_));
+        // A command that fails is a failure of the run, whichever way it is used.
+        return if code == ExitCode::SUCCESS && planned.excluded.iter().any(failed) {
+            ExitCode::FAILURE
+        } else {
+            code
+        };
     }
 
     // The count of what `--safe` hid comes back with the plan. It used to come
