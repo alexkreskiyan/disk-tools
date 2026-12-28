@@ -168,18 +168,18 @@ jobs:
           command -v just
           just --version; cargo --version
       # The `trash` crate moves files to the Trash through Finder (AppleScript). On the studio's host the runner is the
-      # background user `ci`: Finder never answers it (no Automation consent), so every test that really trashes a file
-      # waits forever. `just verify` minus `test`, then the tests without those; `just smoke-trash` is left out for the
-      # same reason. Lifting this needs the product to trash through NSFileManager (trash's `DeleteMethod`) on macOS.
-      - name: just verify (the gate without the Finder-bound tests)
+      # background user `ci`: Finder never answers it (no Automation consent), so whatever really trashes a file waits
+      # for minutes. `just smoke-trash` is left out for that; no other test may ask Finder, and one that does fails here
+      # by the stand-in. Lifting this needs the product to trash through NSFileManager (trash's `DeleteMethod`) on macOS.
+      - name: just verify
         run: |
+          set -euo pipefail
           export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
-          just fmt-check lint lint-windows doc check-minimal
-          cargo test --workspace --no-fail-fast -- \
-            --skip removing_re_reads_the_listing_and_keeps_the_filter \
-            --skip removing_re_walks_only_what_changed \
-            --skip a_trashing_plan_takes_a_letter_either_way \
-            --skip clean_json_reports_what_it_did
+          asked=$(mktemp -d)
+          printf '#!/bin/sh\necho "$*" >> "%s/calls"\nexit 1\n' "$asked" > "$asked/osascript"
+          chmod +x "$asked/osascript"
+          PATH="$asked:$PATH" just verify
+          if [ -e "$asked/calls" ]; then echo "a test asked Finder:"; cat "$asked/calls"; exit 1; fi
       - name: just build
         run: |
           export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"

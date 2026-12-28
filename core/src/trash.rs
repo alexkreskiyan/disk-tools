@@ -53,10 +53,26 @@ pub struct TrashFailure {
 /// platforms precisely so this shows up as a red build rather than as a user's
 /// aborted cleanup.
 pub fn move_to_trash(path: &Path) -> Result<(), TrashFailure> {
+    still_there(path)?;
     trash::delete(path).map_err(|err| TrashFailure {
         path: path.to_path_buf(),
         reason: err.to_string(),
     })
+}
+
+/// A path that is gone is not sent to the backend. On macOS that is a round-trip
+/// to Finder, which waits for minutes where nobody lets it answer; and in a batch
+/// one such path fails the call for all of them. The link itself is asked about,
+/// never what it leads to.
+fn still_there(path: &Path) -> Result<(), TrashFailure> {
+    match std::fs::symlink_metadata(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Err(TrashFailure {
+            path: path.to_path_buf(),
+            reason: err.to_string(),
+        }),
+        // Anything else is the backend's to judge.
+        _ => Ok(()),
+    }
 }
 
 /// What went, one way or the other.
@@ -276,19 +292,30 @@ fn thin_all(
         inside.cloned().collect()
     };
     candidates.iter().for_each(|candidate| progress(candidate));
-    let all: Vec<SweptEntry> = candidates.iter().flat_map(entries).collect();
-    if all.is_empty() {
-        return;
-    }
-    let at_once = trash::delete_all(all.iter().map(|entry| &entry.path)).is_ok();
-    for candidate in candidates {
+    // Asked once and before the batch: after it, what went is not there either.
+    let all: Vec<Vec<_>> = candidates
+        .iter()
+        .map(|candidate| {
+            let entries = entries(candidate).into_iter();
+            entries
+                .map(|entry| (still_there(&entry.path), entry))
+                .collect()
+        })
+        .collect();
+    let there: Vec<&Path> = all
+        .iter()
+        .flatten()
+        .filter(|(there, _)| there.is_ok())
+        .map(|(_, entry)| entry.path.as_path())
+        .collect();
+    let at_once = there.is_empty() || trash::delete_all(there).is_ok();
+    for (candidate, entries) in candidates.iter().zip(all) {
         let mut freed = None;
-        for entry in entries(candidate) {
-            match if at_once {
-                Ok(())
-            } else {
-                move_to_trash(&entry.path)
-            } {
+        for (there, entry) in entries {
+            match there.and_then(|()| match at_once {
+                true => Ok(()),
+                false => move_to_trash(&entry.path),
+            }) {
                 Ok(()) => *freed.get_or_insert(0) += entry.allocated,
                 Err(failure) => outcome.failed.push(failure),
             }
@@ -359,6 +386,10 @@ fn trash_all(
         // report a failure for something that is in fact gone.
         let accepted: Vec<PathBuf> = attempting.iter().map(|c| c.path.clone()).collect();
         if already_gone(&candidate.path, accepted.iter()) {
+            continue;
+        }
+        if let Err(failure) = still_there(&candidate.path) {
+            outcome.failed.push(failure);
             continue;
         }
         attempting.push(candidate);
@@ -590,7 +621,7 @@ mod tests {
         }
     }
 
-    /// Nothing here can be trashed, so nothing is; each entry is named.
+    /// Neither is there, so nothing goes; each entry is named.
     #[test]
     fn an_entry_that_would_not_go_is_named_and_not_counted() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -602,6 +633,28 @@ mod tests {
 
         assert_eq!(outcome.failed.len(), 2, "{outcome:?}");
         assert_eq!((outcome.count(), outcome.reclaimed()), (0, 0));
+    }
+
+    /// One path gone since the plan does not send the others one by one, nor is
+    /// it asked of the backend: here every call would be to the real one.
+    #[test]
+    #[ignore = "moves real files to the OS trash"]
+    fn a_path_that_is_gone_does_not_fail_the_rest() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let there = dir.path().join("there");
+        std::fs::write(&there, "x").expect("write");
+        if !trashed_or_skipped(&there) {
+            return;
+        }
+        std::fs::write(&there, "x").expect("write");
+        let gone = dir.path().join("gone");
+        let both = [&gone, &there].map(|path| candidate(path.to_str().expect("utf8"), 100));
+
+        let outcome = apply(&plan_of(both.to_vec()), |_| {});
+
+        assert_eq!(outcome.trashed.paths, [there]);
+        assert_eq!(outcome.failed.len(), 1);
+        assert_eq!(outcome.failed[0].path, gone);
     }
 
     #[test]
