@@ -186,7 +186,7 @@ fn write_copies(groups: &[Group<'_>], now: SystemTime, out: &mut String) {
                 out,
                 "  remove  {path}{shared}",
                 path = copy.path.display(),
-                shared = if copy.shared { "  (shared)" } else { "" },
+                shared = super::clean::marked(copy),
             );
         }
     }
@@ -222,8 +222,7 @@ fn basis(kept: &Kept, now: SystemTime) -> String {
 
 fn write_total(plan: &CleanPlan, groups: &[Group<'_>], out: &mut String) {
     let copies: usize = groups.iter().map(|g| g.copies.len()).sum();
-    let shared = plan.candidates.iter().filter(|c| c.shared).count();
-    let total = format_size(plan.reclaimable);
+    let (total, shared) = super::clean::total(plan);
     let (group_noun, copy_noun) = (noun(groups.len(), "group"), noun(copies, "copy"));
 
     if shared == 0 {
@@ -237,10 +236,11 @@ fn write_total(plan: &CleanPlan, groups: &[Group<'_>], out: &mut String) {
     }
 
     // The same hedge the rule report carries, for the same reason: a copy whose
-    // inode has another name frees nothing while that name survives.
+    // inode has another name frees nothing while that name survives, and neither
+    // does an APFS clone of the one kept.
     let _ = writeln!(
         out,
-        "Reclaimable: at most {total} — {} {copy_noun} in {} {group_noun}, of which {shared} \
+        "Reclaimable: {total} — {} {copy_noun} in {} {group_noun}, of which {shared} \
          {} content with something outside the group, so removing {} may free less.",
         copies,
         groups.len(),
@@ -372,6 +372,7 @@ mod tests {
             actions: Vec::new(),
             duplicate_of: Some(kept.clone()),
             allocated,
+            least: None,
             shared: false,
         }
     }

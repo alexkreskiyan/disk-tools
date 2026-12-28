@@ -9,6 +9,8 @@
 - [DT-13-linux-free-space/](DT-13-linux-free-space/index.md) — 2 documents
 - [DT-14-expressions/](DT-14-expressions/index.md) — 2 documents
 - [DT-15-clean-actions/](DT-15-clean-actions/index.md) — 2 documents
+- [DT-16-apfs-clones/](DT-16-apfs-clones/index.md) — 2 documents
+- [DT-17-paths-from/](DT-17-paths-from/index.md) — 2 documents
 - [DT-2-completions/](DT-2-completions/index.md) — 2 documents
 - [DT-3-space-gained/](DT-3-space-gained/index.md) — 2 documents
 - [DT-4-clean-repo-warning/](DT-4-clean-repo-warning/index.md) — 2 documents

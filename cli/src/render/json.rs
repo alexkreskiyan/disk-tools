@@ -57,6 +57,7 @@ pub fn render_dup_plan(plan: &CleanPlan, pools: &[Searched]) -> serde_json::Resu
         let copy = DupCopy {
             path: &candidate.path,
             allocated: candidate.allocated,
+            least: candidate.least,
             shared: candidate.shared,
         };
         match groups.iter_mut().find(|g| g.keeper.path == kept.path) {
@@ -115,7 +116,10 @@ struct DupGroup<'a> {
 struct DupCopy<'a> {
     path: &'a Path,
     allocated: u64,
-    /// Its inode has another name, so those bytes may not come back.
+    /// What goes for certain, where the volume counts it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    least: Option<u64>,
+    /// Another name or a clone holds its bytes, so they may not come back.
     shared: bool,
 }
 
@@ -192,6 +196,7 @@ mod tests {
             actions: Vec::new(),
             duplicate_of: Some(keeper.clone()),
             allocated,
+            least: None,
             shared: false,
         }
     }
@@ -311,6 +316,7 @@ mod tests {
                     purge: true,
                     duplicate_of: None,
                     allocated: 4096,
+                    least: None,
                     shared: false,
                 },
                 Candidate {
@@ -321,6 +327,7 @@ mod tests {
                     purge: false,
                     duplicate_of: None,
                     allocated: 1024,
+                    least: None,
                     shared: true,
                 },
             ],

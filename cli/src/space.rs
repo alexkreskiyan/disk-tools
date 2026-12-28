@@ -175,6 +175,7 @@ mod tests {
             purge: true,
             allocated: 1,
             duplicate_of: None,
+            least: None,
             shared: false,
         };
 

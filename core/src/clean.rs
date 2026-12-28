@@ -13,6 +13,7 @@
 //! All four of v0.2's safety mechanisms are decided here — the never-touch
 //! denylist, the two tiers, `--safe`, and that guard.
 
+use crate::clones::private_size;
 use crate::detect::{DetectOptions, detect};
 use crate::expr::Step;
 use crate::git;
@@ -20,6 +21,7 @@ use crate::paths::{holds_root, is_within, normalize_lexically, under_root};
 use crate::rules::{Part, UserDirs};
 use crate::sweep::{self, Swept, SweptEntry};
 use crate::tree::{ScanNode, ScanTree};
+use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -122,10 +124,18 @@ pub struct Candidate {
     #[cfg_attr(feature = "serde", serde(default))]
     pub duplicate_of: Option<Kept>,
 
-    /// This holds content reachable from outside it, so `allocated` is an upper
-    /// bound rather than a promise.
+    /// What removing this frees whatever else holds its content: `allocated` less
+    /// every file with a name outside, and less what APFS clones may still hold.
     ///
-    /// Exact on Unix. On Windows only sharing *within the scan* is visible, so
+    /// `None` where the volume does not count that, which is anywhere but APFS.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub least: Option<u64>,
+
+    /// This holds content reachable from outside it, by a hardlink or by a clone,
+    /// so `allocated` is an upper bound rather than a promise.
+    ///
+    /// Of hardlinks, exact on Unix. On Windows only sharing *within the scan* is visible, so
     /// the absence of this marker there is **not** evidence of unshared content
     /// (D10) — a report must not imply otherwise.
     pub shared: bool,
@@ -266,6 +276,16 @@ pub struct CleanPlan {
 }
 
 impl CleanPlan {
+    /// What the plan frees at least, where every candidate can say. `reclaimable`
+    /// is the most.
+    ///
+    /// Clones that are all in the plan free their common bytes too, and are not
+    /// counted: a clone outside it may hold them, and nothing says whether one does.
+    pub fn least(&self) -> Option<u64> {
+        let removing = self.candidates.iter().filter(|it| it.removes());
+        removing.map(|candidate| candidate.least).sum()
+    }
+
     /// Combine the plans of several disjoint roots into one.
     ///
     /// `clean` with no path walks a root per rule, and each walk produces its own
@@ -492,9 +512,7 @@ pub fn plan(tree: &ScanTree, options: &CleanOptions) -> CleanPlan {
         // Asked of each thing that goes, against that thing alone. For a sweep that
         // over-reports — two names of one inode may both be going — and the final
         // program in `debug/` is usually another name of one in `deps/`.
-        let shared = going
-            .iter()
-            .any(|node| holds_shared_content(node, &node.path, &groups));
+        let (least, shared) = held_elsewhere(&going, allocated, &groups);
 
         candidates.push(Candidate {
             path: detection.path,
@@ -507,6 +525,7 @@ pub fn plan(tree: &ScanTree, options: &CleanOptions) -> CleanPlan {
             purge: tier == Tier::Purge || options.purge_all,
             duplicate_of: None,
             allocated,
+            least,
             shared,
         });
     }
@@ -561,6 +580,7 @@ pub fn plan_alone(options: &CleanOptions) -> CleanPlan {
             allocated: 0,
             actions: commands.into_iter().map(Action::Run).collect(),
             duplicate_of: None,
+            least: None,
             shared: false,
         });
     }
@@ -735,9 +755,9 @@ pub fn plan_duplicates(
                 continue;
             }
 
-            let shared = nodes
-                .get(copy.path.as_path())
-                .is_some_and(|node| holds_shared_content(node, &copy.path, &groups));
+            let node = nodes.get(copy.path.as_path()).copied();
+            let going: Vec<_> = node.into_iter().collect();
+            let (least, shared) = held_elsewhere(&going, copy.allocated, &groups);
 
             candidates.push(Candidate {
                 path: copy.path.clone(),
@@ -757,6 +777,7 @@ pub fn plan_duplicates(
                     fell_back: group.keeper_fell_back,
                 }),
                 allocated: copy.allocated,
+                least,
                 shared,
             });
         }
@@ -885,8 +906,60 @@ fn collect_nodes<'a>(node: &'a ScanNode, out: &mut HashMap<&'a Path, &'a ScanNod
     }
 }
 
-/// Would deleting `candidate` actually free its bytes, or is its content
-/// reachable from somewhere else?
+/// What removing these frees at least, and whether that may be less than
+/// `allocated`, which is what they take.
+///
+/// One call to the system for each file that has bytes, and only for what is
+/// about to be in a plan: a walk asks nothing of the kind.
+fn held_elsewhere(
+    going: &[&ScanNode],
+    allocated: u64,
+    groups: &HashMap<&Path, &[PathBuf]>,
+) -> (Option<u64>, bool) {
+    let mut files = Vec::new();
+    for top in going {
+        collect_files(top, &top.path, &mut files);
+    }
+    let linked = files
+        .par_iter()
+        .any(|(file, top)| has_name_outside(file, top, groups));
+    // A hardlink whose bytes are counted at another of its names has none here.
+    files.retain(|(file, _)| file.allocated > 0);
+    // Only a file shares its blocks. Without this an empty directory would answer
+    // "unknown" and take the sum of the whole plan with it.
+    if files.is_empty() {
+        return (Some(allocated), linked);
+    }
+    let own: Vec<Option<u64>> = files
+        .par_iter()
+        .map(|(file, _)| private_size(&file.path, file.allocated))
+        .collect();
+    if own.iter().all(Option::is_none) {
+        return (None, linked);
+    }
+    let doubtful: u64 = files
+        .iter()
+        .zip(own)
+        .map(|((file, top), own)| match own {
+            Some(own) if !has_name_outside(file, top, groups) => file.allocated - own,
+            _ => file.allocated,
+        })
+        .sum();
+    let least = allocated.saturating_sub(doubtful);
+    (Some(least), linked || least < allocated)
+}
+
+fn collect_files<'a>(node: &'a ScanNode, top: &'a Path, files: &mut Vec<(&'a ScanNode, &'a Path)>) {
+    if !node.is_dir {
+        files.push((node, top));
+    }
+    for child in &node.children {
+        collect_files(child, top, files);
+    }
+}
+
+/// Does this file have another name outside `candidate`, so that deleting that
+/// frees none of its bytes?
 ///
 /// Two signals answer that between them (D10), and a file trips either:
 ///
@@ -896,27 +969,16 @@ fn collect_nodes<'a>(node: &'a ScanNode, out: &mut HashMap<&'a Path, &'a ScanNod
 ///    that the scan never saw. A file in no group counts as a group of one, so a
 ///    twin outside the scanned tree is caught here. Unix only: `links` is `None`
 ///    on Windows, and `None` means *unknown*, never `1`.
-fn holds_shared_content(
-    node: &ScanNode,
+fn has_name_outside(
+    file: &ScanNode,
     candidate: &Path,
     groups: &HashMap<&Path, &[PathBuf]>,
 ) -> bool {
-    if !node.is_dir {
-        let group = groups.get(node.path.as_path()).copied().unwrap_or_default();
-        // A file in no group still owns its single name.
-        let group_size = group.len().max(1);
-
-        if group.iter().any(|partner| !is_within(partner, candidate)) {
-            return true;
-        }
-        if node.links.is_some_and(|links| links as usize > group_size) {
-            return true;
-        }
-    }
-
-    node.children
-        .iter()
-        .any(|child| holds_shared_content(child, candidate, groups))
+    let group = groups.get(file.path.as_path()).copied().unwrap_or_default();
+    // A file in no group still owns its single name.
+    let group_size = group.len().max(1);
+    group.iter().any(|partner| !is_within(partner, candidate))
+        || file.links.is_some_and(|links| links as usize > group_size)
 }
 
 #[cfg(test)]
@@ -2351,6 +2413,55 @@ mod tests {
         let plan = plan(&fixture, &opts());
 
         assert!(plan.candidates[0].shared);
+    }
+
+    /// Against real files, as only the volume knows. `kept` is a clone outside the
+    /// candidate, `twin` a name outside it, and `own` nobody else's.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn what_a_clone_or_a_link_holds_is_not_promised() {
+        use std::fs;
+        const KB: u64 = 1024;
+        let home = tempfile::tempdir().expect("tempdir");
+        let modules = home.path().join("node_modules");
+        fs::create_dir(&modules).expect("mkdir");
+        for (name, size) in [("own", 64), ("cloned", 128), ("linked", 256)] {
+            let file = modules.join(name);
+            fs::write(&file, vec![1; (size * KB) as usize]).expect("write");
+            let synced = fs::File::open(&file).and_then(|it| it.sync_all());
+            synced.expect("sync");
+        }
+        let planned = || {
+            let options = crate::ScanOptions {
+                root: modules.clone(),
+                ..crate::ScanOptions::default()
+            };
+            plan(&crate::scan(&options), &opts())
+        };
+
+        // One without files knows its answer, and leaves the sum to be known.
+        let nodes = [&dir("/p/empty", vec![])];
+        assert_eq!(
+            held_elsewhere(&nodes, 4096, &HashMap::new()),
+            (Some(4096), false)
+        );
+
+        let alone = planned();
+        assert_eq!(alone.least(), Some(alone.reclaimable));
+        assert!(!alone.candidates[0].shared);
+
+        let copied = Command::new("cp")
+            .arg("-c")
+            .args([modules.join("cloned"), home.path().join("kept")])
+            .status();
+        assert!(copied.expect("cp").success());
+        let held = planned();
+        assert_eq!(held.reclaimable, alone.reclaimable);
+        assert_eq!(held.least(), Some(alone.reclaimable - 128 * KB));
+        assert!(held.candidates[0].shared);
+
+        fs::hard_link(modules.join("linked"), home.path().join("twin")).expect("link");
+        assert_eq!(planned().least(), Some(alone.reclaimable - 384 * KB));
     }
 
     // ---- purity ----------------------------------------------------------

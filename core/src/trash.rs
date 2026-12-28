@@ -513,6 +513,7 @@ mod tests {
             purge: false,
             duplicate_of: None,
             allocated,
+            least: None,
             shared: false,
         }
     }
